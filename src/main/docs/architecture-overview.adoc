@@ -93,12 +93,13 @@ Example:
 ----
 EventGroup eg = EventGroup.builder()
         .withName("risk-eg")
-        .withBinding("0,2-3")
+        .withBinding("2")
+        .withReplicationBinding("3")
         .build();
 ----
 
-* `0` binds the primary high-priority loop to core 0.
-* `2-3` pins additional loops (e.g., MONITOR or BLOCKING) across cores 2 and 3.
+* The core event loop requests logical CPU 2.
+* The replication loop, when created, requests logical CPU 3. Choose CPUs available to this process.
 
 When multiple `EventGroup` instances coexist, coordinate bindings to avoid core contention.
 Document selected affinities alongside deployment manifests so operators can validate CPU isolation.

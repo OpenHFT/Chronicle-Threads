@@ -28,7 +28,7 @@ import static net.openhft.chronicle.threads.EventGroup.REPLICATION_EVENT_PAUSE_T
  * EventGroup eg = EventGroupBuilder.builder()
  *         .withName("trade")
  *         .withDaemon(false)
- *         .withBinding("0-3")
+ *         .withBinding("none")
  *         .withPriorities(EnumSet.of(
  *                 HandlerPriority.BLOCKING,
  *                 HandlerPriority.CONCURRENT))
