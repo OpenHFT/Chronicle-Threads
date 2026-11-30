@@ -40,12 +40,13 @@ public class EventGroupBuilder implements Builder<EventLoop> {
     private boolean daemon = true;
     private Pauser pauser;
     private Pauser replicationPauser;
-    private String binding = "none";
-    private String replicationBinding = "none";
+    // null means "use defaultBinding"
+    private String binding;
+    private String replicationBinding;
     @NotNull
     private String name = "";
     private int concurrentThreadsNum = EventGroup.CONC_THREADS;
-    private String concurrentBinding = "none";
+    private String concurrentBinding;
     @NotNull
     private Supplier<Pauser> concurrentPauserSupplier = () -> Pauser.balancedUpToMillis(REPLICATION_EVENT_PAUSE_TIME);
     private Set<HandlerPriority> priorities = EnumSet.allOf(HandlerPriority.class);
@@ -100,7 +101,8 @@ public class EventGroupBuilder implements Builder<EventLoop> {
 
     /**
      * Uses {@code "any"} as the default binding for loops where no explicit
-     * binding has been supplied.
+     * binding has been supplied: the core loop, the replication loop and the
+     * concurrent loops.
      *
      * @return this builder
      */
@@ -111,7 +113,7 @@ public class EventGroupBuilder implements Builder<EventLoop> {
 
     /**
      * Uses {@code "none"} as the default binding when a specific binding is not
-     * provided.
+     * provided. This is the initial setting.
      *
      * @return this builder
      */
@@ -134,10 +136,10 @@ public class EventGroupBuilder implements Builder<EventLoop> {
 
     /**
      * Sets the CPU affinity for the core loop. If not set the default binding
-     * ({@code "none"} or {@code "any"}) is used. This affects other loops that
-     * rely on the default binding unless overridden.
+     * ({@code "none"} or {@code "any"}) is used. Other loops are not affected;
+     * they use their own binding or the default binding.
      *
-     * @param binding affinity specification understood by Chronicle Affinity
+     * @param binding affinity specification understood by Chronicle Affinity, or {@code null} to use the default binding
      * @return this builder
      */
     public EventGroupBuilder withBinding(String binding) {
@@ -159,10 +161,10 @@ public class EventGroupBuilder implements Builder<EventLoop> {
     }
 
     /**
-     * Sets the binding for replication loops. Defaults to the same value as
-     * {@link #withBinding(String)}.
+     * Sets the binding for replication loops. If not set the default binding is
+     * used.
      *
-     * @param replicationBinding affinity for the replication loop
+     * @param replicationBinding affinity for the replication loop, or {@code null} to use the default binding
      * @return this builder
      */
     public EventGroupBuilder withReplicationBinding(String replicationBinding) {
@@ -223,7 +225,7 @@ public class EventGroupBuilder implements Builder<EventLoop> {
      * Sets the binding for concurrent loops. If not set the default binding is
      * used.
      *
-     * @param concurrentBinding affinity for concurrent loops
+     * @param concurrentBinding affinity for concurrent loops, or {@code null} to use the default binding
      * @return this builder
      */
     public EventGroupBuilder withConcurrentBinding(String concurrentBinding) {
