@@ -34,9 +34,8 @@ class PauserTest extends ThreadsTestCommon {
     }
 
     @Test
-    void zeroMaximumBackOffUsesTheTimedYieldingStrategy() throws TimeoutException {
+    void zeroMaximumBackOffSupportsTimeoutAndReset() throws TimeoutException {
         TimingPauser pauser = Pauser.balancedUpToMillis(0);
-        assertEquals(Pauser.yielding().toString(), pauser.toString());
         assertThrows(TimeoutException.class, () -> {
             long start = System.nanoTime();
             while (System.nanoTime() - start < TimeUnit.SECONDS.toNanos(2))

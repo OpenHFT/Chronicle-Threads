@@ -172,7 +172,8 @@ public class EventGroupBuilder implements Builder<EventLoop> {
 
     /**
      * Supplies the pauser for replication loops. By default a positive
-     * {@code replicationEventPauseTime} selects bounded back-off and zero requests {@link Pauser#yielding()}.
+     * {@code replicationEventPauseTime} selects bounded back-off and zero requests {@link Pauser#yielding()} when
+     * {@code -Dchronicle.threads.yieldAtZero=true} is enabled.
      *
      * @param replicationPauser pauser for replication loops
      * @return this builder

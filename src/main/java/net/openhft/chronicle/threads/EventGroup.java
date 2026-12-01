@@ -64,7 +64,8 @@ public class EventGroup
     private static final long MONITOR_INTERVAL_MS = Jvm.getLong("MONITOR_INTERVAL_MS", 100L);
     static final Integer REPLICATION_EVENT_PAUSE_TIME = Jvm.getInteger("replicationEventPauseTime", 20);
     // Requesting a yielding pauser should not dispatch timer handlers on every loop iteration.
-    static final int REPLICATION_TIMER_INTERVAL_MS = REPLICATION_EVENT_PAUSE_TIME == 0 ? 1 : REPLICATION_EVENT_PAUSE_TIME;
+    static final int REPLICATION_TIMER_INTERVAL_MS = REPLICATION_EVENT_PAUSE_TIME == 0 && YieldingPauser.YIELD_AT_ZERO
+            ? 1 : REPLICATION_EVENT_PAUSE_TIME;
     private static final boolean ENABLE_LOOP_BLOCK_MONITOR = !Jvm.getBoolean("disableLoopBlockMonitor");
     private static final long WAIT_TO_START_MS = Jvm.getInteger("eventGroup.wait.to.start.ms", 2_000);
     private final AtomicInteger counter = new AtomicInteger();

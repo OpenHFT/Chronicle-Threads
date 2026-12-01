@@ -99,14 +99,14 @@ public interface Pauser {
      * limit. Use this when a service must not sleep for too long whilst still
      * avoiding excessive CPU use.
      *
-     * A zero limit requests the same strategy as {@link #yielding()}, including
+     * With {@code -Dchronicle.threads.yieldAtZero=true}, a zero limit requests the same strategy as {@link #yielding()}, including
      * its fall-back on machines with few processors.
      *
      * @param millis maximum back-off period in milliseconds
      * @return a pauser with bounded sleep duration
      */
     static TimingPauser balancedUpToMillis(int millis) {
-        if (millis == 0)
+        if (millis == 0 && YieldingPauser.YIELD_AT_ZERO)
             return YieldingPauser.forAvailableProcessors(YieldingPauser.DEFAULT_MIN_BUSY);
         return SLEEPY ? sleepy()
                 : new LongPauser(MIN_BUSY, 800, 200, millis * 1000L, TimeUnit.MICROSECONDS);

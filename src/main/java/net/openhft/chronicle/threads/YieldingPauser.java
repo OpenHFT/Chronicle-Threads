@@ -17,6 +17,7 @@ import java.util.concurrent.TimeoutException;
  * expected but the thread must remain responsive.</p>
  */
 public class YieldingPauser implements TimingPauser {
+    static final boolean YIELD_AT_ZERO = Jvm.getBoolean("chronicle.threads.yieldAtZero");
     static final int DEFAULT_MIN_BUSY = 2;
 
     static TimingPauser forAvailableProcessors(int minBusy) {
