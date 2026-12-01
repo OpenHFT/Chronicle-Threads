@@ -88,7 +88,9 @@ public class MilliPauser implements Pauser {
      */
     @Override
     public void asyncPause() {
-        pauseUntilMS = System.currentTimeMillis() + pauseTimeMS;
+        long now = System.currentTimeMillis();
+        long delay = Math.max(0, pauseTimeMS);
+        pauseUntilMS = now > Long.MAX_VALUE - delay ? Long.MAX_VALUE : now + delay;
     }
 
     /**
