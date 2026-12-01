@@ -8,15 +8,15 @@ import net.openhft.chronicle.core.threads.HandlerPriority;
 import net.openhft.chronicle.core.threads.InvalidEventHandlerException;
 import org.jetbrains.annotations.NotNull;
 
+import java.util.concurrent.TimeUnit;
+
 /**
  * Base {@link EventHandler} that schedules itself using
  * the return value of {@link #timedAction()}.
  * <p>
- * When {@code action()} is invoked the handler checks whether the
- * current time has passed {@code nextRunNS}. If so it performs the
- * work and asks {@code timedAction()} how many micro-seconds to wait
- * before running again. A negative delay signals that the handler has
- * finished and should be removed.
+ * The first invocation calls {@link #timedAction()} immediately. Its return
+ * value determines the delay until the next callback. A negative delay signals
+ * that the handler did work and asks the loop to poll again.
  *
  * <pre>
  * class HeartbeatHandler extends TimedEventHandler {
@@ -30,35 +30,42 @@ import org.jetbrains.annotations.NotNull;
  */
 public abstract class TimedEventHandler implements EventHandler {
     /** next scheduled run time in {@link System#nanoTime()} units. */
-    private long nextRunNS = 0;
+    private long nextRunNS;
+    private boolean scheduled;
 
     /**
      * Executes the handler when the scheduled time has arrived.
      * <p>
-     * If {@code System.nanoTime()} is greater than or equal to
-     * {@code nextRunNS} the handler calls {@link #timedAction()} and
-     * stores the returned delay to compute the next run time. The delay
-     * is specified in micro-seconds and converted to nano-seconds. A
-     * negative delay causes the method to return {@code true} so the
-     * event loop can drop this handler.
+     * The first call invokes {@link #timedAction()} even if the monotonic clock
+     * has a negative origin. Later calls check elapsed time against the deadline.
+     * The deadline uses the clock sampled before the callback, so the time spent
+     * in the callback counts towards its delay. A delay larger than the maximum
+     * representable nanosecond interval saturates at {@link Long#MAX_VALUE}.
+     *
+     * @return true when the callback returns a negative delay, otherwise false
      */
     @Override
     public boolean action() throws InvalidEventHandlerException {
-        long now = System.nanoTime();
-        if (nextRunNS <= now) {
+        long now = nanoTime();
+        if (!scheduled || now - nextRunNS >= 0) {
             long delayUS = timedAction();
             if (delayUS < 0)
                 return true;
-            nextRunNS = now + delayUS * 1000;
+            scheduled = true;
+            nextRunNS = now + TimeUnit.MICROSECONDS.toNanos(delayUS);
         }
         return false;
+    }
+
+    long nanoTime() {
+        return System.nanoTime();
     }
 
     /**
      * Performs the timed work and specifies the delay until the next call.
      *
-     * @return delay in micro-seconds. A negative value means the handler has
-     * finished and {@code action()} should return {@code true}.
+     * @return delay in microseconds. A negative value requests immediate polling.
+     *         A delay too large to convert saturates at {@link Long#MAX_VALUE} nanoseconds.
      */
     protected abstract long timedAction() throws InvalidEventHandlerException;
 
