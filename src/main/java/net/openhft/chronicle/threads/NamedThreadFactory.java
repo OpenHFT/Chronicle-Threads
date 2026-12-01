@@ -47,12 +47,19 @@ public class NamedThreadFactory extends ThreadGroup implements ThreadFactory {
      * @param inEventLoop mark threads as part of an event loop for monitoring
      */
     public NamedThreadFactory(String name, Boolean daemon, Integer priority, boolean inEventLoop) {
-        super(name);
+        super(nameAfterCheckingPriority(name, priority));
         this.nameShadow = name;
         this.daemonShadow = daemon;
         this.priority = priority;
         this.inEventLoop = inEventLoop;
         createdHere = Jvm.isResourceTracing() ? new StackTrace("NamedThreadFactory created here") : null;
+    }
+
+    // Validate before the ThreadGroup constructor registers the new group with its parent.
+    private static String nameAfterCheckingPriority(String name, Integer priority) {
+        if (priority != null && (priority < Thread.MIN_PRIORITY || priority > Thread.MAX_PRIORITY))
+            throw new IllegalArgumentException("Thread priority must be in 1..10: " + priority);
+        return name;
     }
 
     /**
