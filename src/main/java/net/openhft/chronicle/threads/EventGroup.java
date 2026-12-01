@@ -108,16 +108,16 @@ public class EventGroup
         this.concBinding = concBinding;
         this.concPauserSupplier = concPauserSupplier;
         this.bindingReplication = bindingReplication;
-        this.priorities = EnumSet.copyOf(priorities);
+        this.priorities = copyPriorities(priorities);
         List<Object> closeable = new ArrayList<>();
         try {
-            final Set<HandlerPriority> corePriorities = priorities.stream()
+            final Set<HandlerPriority> corePriorities = this.priorities.stream()
                     .filter(VanillaEventLoop.ALLOWED_PRIORITIES::contains)
                     .collect(Collectors.toSet());
-            core = priorities.stream().anyMatch(VanillaEventLoop.ALLOWED_PRIORITIES::contains)
+            core = !corePriorities.isEmpty()
                     ? corePriorities.equals(EnumSet.of(HandlerPriority.MEDIUM))
                     ? new MediumEventLoop(this, nameWithSlash() + "core-event-loop", pauser, daemon, binding)
-                    : new VanillaEventLoop(this, nameWithSlash() + "core-event-loop", pauser, 1, daemon, binding, priorities)
+                    : new VanillaEventLoop(this, nameWithSlash() + "core-event-loop", pauser, 1, daemon, binding, this.priorities)
                     : null;
             closeable.add(core);
             monitor = new MonitorEventLoop(this, nameWithSlash() + "~monitor",
@@ -129,9 +129,9 @@ public class EventGroup
                 if (pauser instanceof TimingPauser && samplerMicros > 0)
                     setupTimeLimitMonitor(samplerMicros * 1000, core::loopStartNS);
             }
-            blocking = priorities.contains(HandlerPriority.BLOCKING) ? new BlockingEventLoop(this, nameWithSlash() + "blocking-event-loop", blockingPauserSupplier) : null;
+            blocking = this.priorities.contains(HandlerPriority.BLOCKING) ? new BlockingEventLoop(this, nameWithSlash() + "blocking-event-loop", blockingPauserSupplier) : null;
             closeable.add(blocking);
-            if (priorities.contains(HandlerPriority.CONCURRENT))
+            if (this.priorities.contains(HandlerPriority.CONCURRENT))
                 IntStream.range(0, concThreadsNum).forEach(i -> concThreads.add(null));
 
             singleThreadedCheckDisabled(true);
@@ -140,6 +140,13 @@ public class EventGroup
         } finally {
             closeQuietly(closeable);
         }
+    }
+
+    static EnumSet<HandlerPriority> copyPriorities(Set<HandlerPriority> priorities) {
+        Objects.requireNonNull(priorities, "priorities");
+        EnumSet<HandlerPriority> copy = EnumSet.noneOf(HandlerPriority.class);
+        copy.addAll(priorities);
+        return copy;
     }
 
     /**

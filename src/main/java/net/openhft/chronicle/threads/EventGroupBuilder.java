@@ -84,7 +84,7 @@ public class EventGroupBuilder implements Builder<EventLoop> {
                 concurrentThreadsNum,
                 defaultBinding(concurrentBinding),
                 concurrentPauserSupplier,
-                EnumSet.copyOf(priorities),
+                priorities,
                 blockingPauserSupplier);
         eventGroup.privateGroup(privateGroup);
         return eventGroup;
@@ -250,12 +250,14 @@ public class EventGroupBuilder implements Builder<EventLoop> {
      * priorities not included are not created. The default is all priorities.
      * The behaviour when the set is empty is to create a group that retains
      * only its monitor loop; attempts to add handlers with any other priority will fail.
+     * The builder copies the supplied set, including an empty set.
      *
      * @param priorities set of priorities to enable
      * @return this builder
+     * @throws NullPointerException if {@code priorities} is null
      */
     public EventGroupBuilder withPriorities(Set<HandlerPriority> priorities) {
-        this.priorities = EnumSet.copyOf(priorities);
+        this.priorities = EventGroup.copyPriorities(priorities);
         return this;
     }
 
