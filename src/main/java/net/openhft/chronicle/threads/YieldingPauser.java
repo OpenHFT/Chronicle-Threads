@@ -60,8 +60,7 @@ public class YieldingPauser implements TimingPauser {
      */
     @Override
     public void pause() {
-        ++count;
-        if (count < minBusy) {
+        if (count < minBusy && ++count < minBusy) {
             ++countPaused;
             Jvm.safepoint();
             return;
@@ -86,8 +85,7 @@ public class YieldingPauser implements TimingPauser {
         if (timeOutStart == Long.MAX_VALUE)
             timeOutStart = nanoTime();
 
-        ++count;
-        if (count < minBusy)
+        if (count < minBusy && ++count < minBusy)
             return;
         yield0();
 
