@@ -32,7 +32,12 @@ import java.util.concurrent.TimeUnit;
  *
  * <p>The monitor may be disabled with the system property
  * {@code chronicle.disk.monitor.disable}. The threshold that triggers a
- * warning is controlled by {@code chronicle.disk.monitor.threshold.percent}.</p>
+ * warning is controlled by {@code chronicle.disk.monitor.threshold.percent}.
+ * The first check and each following check use the configured period in seconds
+ * ({@code chronicle.disk.monitor.period}). Non-numeric, zero, or negative values
+ * emit a warning and use the default.
+ * {@code chronicle.disk.monitor.warn.threshold.us} (default 250) sets how long
+ * {@link #pollDiskSpace(File)} may take before a performance message is logged.</p>
  *
  * <p>When the available space falls below these limits the monitor invokes a
  * {@link NotifyDiskLow} service. Implementations are discovered with
@@ -50,6 +55,7 @@ public enum DiskSpaceMonitor implements Runnable, Closeable {
     public static final String DISK_SPACE_CHECKER_NAME = "disk~space~checker";
     static final boolean WARN_DELETED = Jvm.getBoolean("disk.monitor.deleted.warning");
     private static final boolean DISABLED = Jvm.getBoolean("chronicle.disk.monitor.disable");
+    private static final long DEFAULT_PERIOD_SECONDS = 10L;
     public static final int TIME_TAKEN_WARN_THRESHOLD_US = Jvm.getInteger("chronicle.disk.monitor.warn.threshold.us", 250);
     private final NotifyDiskLow notifyDiskLow;
     private final DiskSpaceHealthRegistry writerHealth = new DiskSpaceHealthRegistry();
@@ -71,11 +77,31 @@ public enum DiskSpaceMonitor implements Runnable, Closeable {
         boolean disabled = Jvm.getBoolean("chronicle.disk.monitor.disable");
         if (!disabled) {
             executor = Threads.acquireScheduledExecutorService(DISK_SPACE_CHECKER_NAME, true);
-            long period = Jvm.getLong("chronicle.disk.monitor.period", 10L);
+            long period = resolveMonitorPeriodSeconds();
             executor.scheduleAtFixedRate(this, period, period, TimeUnit.SECONDS);
         } else {
             executor = null;
         }
+    }
+
+    private static long resolveMonitorPeriodSeconds() {
+        final String raw = Jvm.getProperty("chronicle.disk.monitor.period");
+        if (raw == null)
+            return DEFAULT_PERIOD_SECONDS;
+        final long period;
+        try {
+            period = Long.decode(raw.trim());
+        } catch (NumberFormatException e) {
+            Jvm.warn().on(DiskSpaceMonitor.class, "Ignoring chronicle.disk.monitor.period=" + raw
+                    + ", it must be a positive integer; using " + DEFAULT_PERIOD_SECONDS + " seconds");
+            return DEFAULT_PERIOD_SECONDS;
+        }
+        if (period <= 0) {
+            Jvm.warn().on(DiskSpaceMonitor.class, "Ignoring chronicle.disk.monitor.period=" + period
+                    + ", it must be positive; using " + DEFAULT_PERIOD_SECONDS + " seconds");
+            return DEFAULT_PERIOD_SECONDS;
+        }
+        return period;
     }
 
     // used for testing purposes
