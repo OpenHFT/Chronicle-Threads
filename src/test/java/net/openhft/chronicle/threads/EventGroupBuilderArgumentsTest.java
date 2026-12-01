@@ -65,6 +65,28 @@ class EventGroupBuilderArgumentsTest extends ThreadsTestCommon {
         }
     }
 
+    @Test
+    void negativeConcurrentThreadsNumRejected() {
+        IllegalArgumentException iae = assertThrows(IllegalArgumentException.class,
+                () -> EventGroup.builder().withConcurrentThreadsNum(-3));
+        assertTrue(iae.getMessage().contains("-3"), iae.getMessage());
+    }
+
+    @Test
+    void zeroConcurrentThreadsNumAcceptedButCannotAddConcurrentHandler() {
+        try (EventGroup eg = EventGroup.builder().withName("conc0").withConcurrentThreadsNum(0).build()) {
+            assertThrows(IllegalStateException.class,
+                    () -> eg.addHandler(new Handler(HandlerPriority.CONCURRENT)));
+        }
+    }
+
+    @Test
+    void positiveConcurrentThreadsNumAcceptsConcurrentHandler() {
+        try (EventGroup eg = EventGroup.builder().withName("conc2").withConcurrentThreadsNum(2).build()) {
+            eg.addHandler(new Handler(HandlerPriority.CONCURRENT));
+        }
+    }
+
     private static void assertMonitorOnlyGroup(Set<HandlerPriority> priorities) {
         EventGroupBuilder builder = EventGroup.builder().withName("monitor-only").withPriorities(priorities);
         try (EventGroup eg = builder.build()) {

@@ -213,10 +213,16 @@ public class EventGroupBuilder implements Builder<EventLoop> {
      * Specifies the number of concurrent event loops. Default is
      * {@link EventGroup#CONC_THREADS}.
      *
-     * @param concurrentThreadsNum number of concurrent loops
+     * A value of zero creates no concurrent loops, so handlers with
+     * {@link HandlerPriority#CONCURRENT} cannot be added.
+     *
+     * @param concurrentThreadsNum number of concurrent loops, zero or more
      * @return this builder
+     * @throws IllegalArgumentException if {@code concurrentThreadsNum} is negative
      */
     public EventGroupBuilder withConcurrentThreadsNum(int concurrentThreadsNum) {
+        if (concurrentThreadsNum < 0)
+            throw new IllegalArgumentException("concurrentThreadsNum must be >= 0: " + concurrentThreadsNum);
         this.concurrentThreadsNum = concurrentThreadsNum;
         return this;
     }
