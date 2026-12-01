@@ -141,7 +141,15 @@ public enum DiskSpaceMonitor implements Runnable, Closeable {
         return thresholdPercentage;
     }
 
+    /**
+     * Sets the percentage of total space below which free space triggers a warning.
+     *
+     * @param thresholdPercentage percentage of total disk space, 0 to 100 inclusive
+     * @throws IllegalArgumentException if {@code thresholdPercentage} is outside 0..100
+     */
     public void setThresholdPercentage(int thresholdPercentage) {
+        if (thresholdPercentage < 0 || thresholdPercentage > 100)
+            throw new IllegalArgumentException("thresholdPercentage must be 0..100: " + thresholdPercentage);
         this.thresholdPercentage = thresholdPercentage;
     }
 
