@@ -57,13 +57,17 @@ public interface Pauser {
     }
 
     /**
-     * Returns a pauser that initially yields for {@code minBusy} microseconds
-     * before entering a longer pause. If the machine has too few processors this
-     * method falls back to {@link #balanced()} or {@link #sleepy()}.
+     * Returns a pauser that busy-spins for a number of {@link #pause()} calls
+     * and then yields on every call. If the machine has fewer than twice
+     * {@link #MIN_PROCESSORS} processors this method falls back to
+     * {@link #balanced()}, or to {@link #sleepy()} below {@link #MIN_PROCESSORS}.
      *
      * <p>Yielding gives low latency at the cost of extra CPU time.</p>
      *
-     * @param minBusy minimal busy-yield period in microseconds
+     * @param minBusy number of {@link #pause()} calls (including the first)
+     *                before the pauser starts to yield; the first
+     *                {@code minBusy - 1} calls busy-spin. This is a count, not a
+     *                time. Values of {@code 0} or {@code 1} yield on the first call.
      * @return a pauser tuned for low latency or a fall-back if resources are limited
      */
     static Pauser yielding(int minBusy) {
@@ -71,9 +75,10 @@ public interface Pauser {
     }
 
     /**
-     * A very low CPU pauser. It yields once for roughly a millisecond and then
-     * sleeps between one and twenty milliseconds. This gives the highest
-     * latency but places minimal load on the processor.
+     * A very low CPU pauser. It yields on every call for about 50 microseconds
+     * after the first pause and then sleeps, starting at 0.5 milliseconds and
+     * growing gradually to 20 milliseconds. This gives the highest latency but
+     * places minimal load on the processor.
      *
      * @return a pauser intended for background or low priority tasks
      */
@@ -82,11 +87,14 @@ public interface Pauser {
     }
 
     /**
-     * A pauser that spends a small amount of time busy and then backs off by
-     * yielding and sleeping up to twenty milliseconds. It balances CPU
-     * utilisation with moderate latency. Automatically selected on machines with
-     * fewer than twice {@link #MIN_PROCESSORS} cores when {@link #busy()} or
-     * {@link #yielding()} is requested.
+     * A pauser that busy-spins for {@link #MIN_BUSY} microseconds after the
+     * first pause (10 ms by default, 100 ms on Windows, set with
+     * {@code -Dbalances.minBusy=<us>}) and then backs off by sleeping, starting
+     * at 200 microseconds and growing to twenty milliseconds. With the default busy period its 800 microsecond
+     * yield deadline has already passed. Below {@link #MIN_PROCESSORS} processors this factory returns {@link #sleepy()}. It
+     * balances CPU utilisation with moderate latency. Automatically selected on
+     * machines with fewer than twice {@link #MIN_PROCESSORS} cores when
+     * {@link #busy()}, {@link #timedBusy()} or {@link #yielding()} is requested.
      *
      * @return a pauser suitable for mixed workloads
      */
@@ -137,9 +145,10 @@ public interface Pauser {
     }
 
     /**
-     * Convenience method equivalent to {@link #yielding(int)} with a small
-     * busy-yield period. Provides low latency when the machine has spare
-     * processors and gracefully falls back otherwise.
+     * Convenience method equivalent to {@code yielding(2)}: it busy-spins on
+     * the first {@link #pause()} call and yields on every call after that.
+     * Provides low latency when the machine has spare processors and gracefully
+     * falls back otherwise.
      *
      * @return a pauser that initially yields
      */
@@ -149,8 +158,9 @@ public interface Pauser {
 
     /**
      * Returns a pauser that continuously busy-spins. This offers the lowest
-     * possible latency but consumes an entire core. When the runtime cannot
-     * spare a core the method falls back to {@link #balanced()} or
+     * possible latency but consumes an entire core. With fewer than twice
+     * {@link #MIN_PROCESSORS} available processors the method falls back to
+     * {@link #balanced()}, and below {@link #MIN_PROCESSORS} to
      * {@link #sleepy()}.
      *
      * @return a pauser that never deliberately waits
@@ -166,8 +176,9 @@ public interface Pauser {
     /**
      * Similar to {@link #busy()} but allows timed pauses so that a monitoring
      * thread can wait with a timeout. It still consumes a core when active and
-     * will downgrade to {@link #balanced()} or {@link #sleepy()} if resources are
-     * scarce.
+     * downgrades to {@link #balanced()} with fewer than twice
+     * {@link #MIN_PROCESSORS} available processors, and to {@link #sleepy()}
+     * below {@link #MIN_PROCESSORS}.
      *
      * @return a pauser combining busy spinning with timed waits
      */

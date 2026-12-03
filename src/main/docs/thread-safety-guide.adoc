@@ -40,7 +40,7 @@ Ensure downstream resources honour Chronicle Core's `Closeable` and `ReferenceCo
 == Error Handling Discipline
 
 Unchecked exceptions ::
-* The loop removes the offending handler and logs via `Jvm.warn()`; implement catch-and-report patterns where recovery is possible (THR-NF-O-009).
+* Medium and vanilla event loops log ordinary exceptions and retain the handler. The monitor loop removes a handler that throws an exception. In a blocking loop, a thrown exception ends that handler's runner. Throw `InvalidEventHandlerException` to request removal (THR-NF-O-009). Handle recoverable failures in the handler to avoid repeating the same operation.
 
 Timeouts ::
 * Use monitor-loop thresholds to detect blocked handlers early (THR-NF-O-018).

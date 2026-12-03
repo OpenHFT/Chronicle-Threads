@@ -17,9 +17,13 @@ import static net.openhft.chronicle.threads.LongPauser.ToStringHelper.*;
 /**
  * A {@link Pauser} that steps from busy spinning to yielding and finally to
  * sleeping. Each phase increases in duration so that the thread backs off from
- * active waiting in a controlled manner. The pauser busy spins for
- * {@code minBusy}, then yields until {@code minYield} has elapsed and finally
- * sleeps, starting at {@code minTime} and growing to {@code maxTime}.
+ * active waiting in a controlled manner. The pauser busy spins until
+ * {@code minBusy} has elapsed since the first pause, then yields until
+ * {@code minYield} has elapsed since the first pause and finally sleeps,
+ * starting at {@code minTime} and growing to {@code maxTime}. Both thresholds
+ * are times, not counts, so the yield phase lasts {@code minYield - minBusy},
+ * and there is none if {@code minYield <= minBusy}. {@link #reset()} starts
+ * the sequence again.
  */
 public class LongPauser implements Pauser, TimingPauser {
     private static final String SHOW_PAUSES = Jvm.getProperty("pauses.show");
@@ -40,8 +44,9 @@ public class LongPauser implements Pauser, TimingPauser {
     /**
      * Creates a pauser that progressively backs off from busy work to sleep.
      *
-     * @param minBusy  time to busy spin before yielding
-     * @param minYield time to yield before sleeping starts
+     * @param minBusy  time since the first pause during which the pauser busy spins
+     * @param minYield time since the first pause, including the busy period,
+     *                 before sleeping starts; has no effect if {@code <= minBusy}
      * @param minTime  starting sleep period once yielding ends
      * @param maxTime  upper bound for the sleep period
      * @param timeUnit unit for all the time values

@@ -19,7 +19,8 @@ import java.util.function.Supplier;
 public enum PauserMode implements Supplier<Pauser> {
 
     /**
-     * Busy waits for a short time before yielding and eventually sleeping.
+     * Busy waits for {@link Pauser#MIN_BUSY} microseconds and then sleeps,
+     * backing off up to 20 ms. Below MIN_PROCESSORS this mode returns a sleepy pauser. See {@link Pauser#balanced()}.
      * Latency is moderate but CPU use is reduced compared to {@link #busy}.
      * Typical choice for event loops dealing with bursty traffic.
      * Can be monitored and does not need CPU isolation.
@@ -99,7 +100,8 @@ public enum PauserMode implements Supplier<Pauser> {
     },
     /**
      * Briefly busy spins then yields the CPU.
-     * Latency is low and the pauser can be shared between threads.
+     * Latency is low. Each call to {@link #get()} returns a new, stateful
+     * pauser; use one per thread (see {@link Pauser}).
      * Suitable when threads share CPUs but responsiveness is still important.
      */
     yielding {

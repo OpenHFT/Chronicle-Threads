@@ -36,8 +36,9 @@ public class YieldingPauser implements TimingPauser {
     private long timeOutStart = Long.MAX_VALUE;
 
     /**
-     * @param minBusy number of {@link #pause()} calls to spin before yielding.
-     *                A value of {@code 0} yields immediately.
+     * @param minBusy the {@link #pause()} call number at which yielding
+     *                starts; the first {@code minBusy - 1} calls spin, and
+     *                {@code 0} or {@code 1} yields on the first call.
      */
     public YieldingPauser(int minBusy) {
         this.minBusy = minBusy;

@@ -40,7 +40,8 @@ A property is considered enabled if it is present (for example `-Dflag`) or set 
 [cols="2a,1,3a,2a",options="header"]
 |===
 | Property Key | Default | Description | Java Variable Name (Type)
-| pauser.minProcessors | 4 | Minimum number of processors required before busy pausing is used | _MIN_PROCESSORS_ (int)
+| pauser.minProcessors | 4 | Processor threshold for pauser fallback. With fewer than this many available processors, `busy()`, `timedBusy()`, `yielding()` and `balanced()` return `sleepy()`. With fewer than twice this many, `busy()`, `timedBusy()` and `yielding()` return `balanced()`. Busy pausing therefore needs at least 2 x minProcessors (8 by default) | _MIN_PROCESSORS_ (int)
+| balances.minBusy | 10_000 us (100_000 us on Windows) | Busy-spin period of `Pauser.balanced()` in microseconds, measured from the first pause | _MIN_BUSY_ (int)
 |===
 
 === Monitoring

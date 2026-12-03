@@ -153,6 +153,8 @@ el.start();
 ==== Stop event loop
 
 Calling the `stop()` method will stop the event loop executing handlers and blocks until all handlers have finished executing.
+Close a shared event loop from outside its handlers. Closing it from its own thread throws `ThreadingIllegalStateException`.
+A handler can throw `InvalidEventHandlerException` when it has finished.
 Calling `close()` on an event loop first calls stop and will then call close on all event handlers.
 Once an event loop has been stopped it is not expected that it can be restarted.
 
@@ -244,7 +246,10 @@ In the context of the heuristic in <<Implement event handler>> above - if an
 In this case it makes sense for the `Pauser` to keep track of how many times it has been called, and progressively implement longer pauses every time its `pause()` is called.
 This behaviour allows a back off pauser to strike a reasonable balance between handling bursts of events quickly, but backing off and reducing CPU consumption in case of gap in incoming events.
 
-A good example of a back off `Pauser` is the `LongPauser` which will busy-loop for `minBusy` events (allowing the event loop to respond quickly if a new event arrives immediately), then will yield for `minCount` times before it sleeping for `minTime` increasing up to `maxTime`.
+A good example of a back off `Pauser` is the `LongPauser`, which busy-spins until `minBusy` has elapsed since the first `pause()` (allowing the event loop to respond quickly if a new event arrives immediately), then yields until `minYield` has elapsed since the first `pause()`, and then sleeps, starting at `minTime` and growing to `maxTime`.
+All four values are durations in the given `TimeUnit`. Yielding ends at `minYield` measured from the first pause.
+If `minYield <= minBusy`, the pauser goes directly from spinning to sleeping.
+`reset()` starts the sequence again.
 
 === TimingPauser
 
@@ -271,7 +276,7 @@ There are `PauserMode` for all `Pauser` factory methods.
 | *Mode* | *Description* | *Benefits* | *Downside* | *Can be monitored* | *Requires CPU isolation*
 | `busy` | Busy-loops | Minimises jitter | Uses max CPU, no monitoring support |  | &#9989;
 | `timedBusy` | Same as `busy` but also implements `TimingPauser` | Minimises jitter | Uses max CPU, no monitoring support | | &#9989;
-| `yielding` | Very briefly busy-loops then yields | Low jitter, stateless and thus can be shared | Uses high CPU | &#9989; |
+| `yielding` | Very briefly busy-loops then yields | Low jitter, less CPU than `busy` | Uses high CPU; stateful, so use one per thread | &#9989; |
 | `balanced` | Back off pauser - implemented with `LongPauser` | Good balance of busy waiting and back off | Uses less CPU, but more jitter | &#9989; |
 | `milli` | Sleeps for one millisecond, no back off | Low CPU use | Up to 1 ms jitter | &#9989; |
 | `sleepy` | Less aggressive version of `balanced` | Minimal CPU | High jitter | &#9989; |
