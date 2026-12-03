@@ -98,12 +98,12 @@ class PauserDocumentedBehaviourTest extends ThreadsTestCommon {
     void minProcessorsThresholds() {
         int procs = Runtime.getRuntime().availableProcessors();
         TimingPauser timedBusy = Pauser.timedBusy();
-        if (procs < Pauser.MIN_PROCESSORS)
-            assertEquals("PauserMode.sleepy", timedBusy.toString());
-        else if (procs < 2 * Pauser.MIN_PROCESSORS)
-            assertEquals("PauserMode.balanced", timedBusy.toString());
-        else
+        if (procs < 2 * Pauser.MIN_PROCESSORS) {
+            long yieldMicros = procs < Pauser.MIN_PROCESSORS ? 50 : 800;
+            assertEquals(TimeUnit.MICROSECONDS.toNanos(yieldMicros), nanos((LongPauser) timedBusy, "minYieldNS"));
+        } else {
             assertTrue(timedBusy instanceof BusyTimedPauser);
+        }
     }
 
     private static long nanos(LongPauser pauser, String name) {
