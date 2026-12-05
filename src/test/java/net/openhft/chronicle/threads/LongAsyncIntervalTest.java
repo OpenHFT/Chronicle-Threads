@@ -57,6 +57,32 @@ class LongAsyncIntervalTest {
     }
 
     @Test
+    void growingANearMaximumPauseRetainsTheConfiguredCap() {
+        long maximum = Long.MAX_VALUE - 2;
+        ClockedPauser pauser = new ClockedPauser(maximum - 5, maximum);
+        pauser.asyncPause();
+        pauser.now = 100;
+        pauser.asyncPause();
+        pauser.now += maximum - 1;
+        assertTrue(pauser.asyncPausing());
+        pauser.now++;
+        assertFalse(pauser.asyncPausing());
+    }
+
+    @Test
+    void ordinaryBackoffStillGrowsAndStopsAtItsConfiguredMaximum() {
+        ClockedPauser pauser = new ClockedPauser(5, 1000);
+        pauser.asyncPause();
+        pauser.now = 5;
+        assertFalse(pauser.asyncPausing());
+        pauser.asyncPause();
+        pauser.now += 999;
+        assertTrue(pauser.asyncPausing());
+        pauser.now++;
+        assertFalse(pauser.asyncPausing());
+    }
+
+    @Test
     void zeroDurationCompletesImmediately() {
         ClockedPauser pauser = new ClockedPauser(0, 0);
         pauser.asyncPause();
