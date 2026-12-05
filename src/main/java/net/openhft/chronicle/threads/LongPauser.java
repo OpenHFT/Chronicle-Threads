@@ -40,6 +40,8 @@ public class LongPauser implements Pauser, TimingPauser {
     private transient volatile Thread thread = null;
     private long yieldStart = 0;
     private long pauseUntilNS = 0;
+    private transient long asyncStartNS;
+    private transient long asyncDurationNS;
 
     /**
      * Creates a pauser that progressively backs off from busy work to sleep.
@@ -70,6 +72,7 @@ public class LongPauser implements Pauser, TimingPauser {
         }
         pauseTimeNS = minPauseTimeNS;
         pauseUntilNS = 0;
+        asyncDurationNS = 0;
         if (SHOW_PAUSES != null && firstPauseNS < Long.MAX_VALUE)
             showPauses();
         firstPauseNS = Long.MAX_VALUE;
@@ -96,7 +99,9 @@ public class LongPauser implements Pauser, TimingPauser {
      */
     @Override
     public void asyncPause() {
-        pauseUntilNS = nanoTime() + pauseTimeNS;
+        asyncStartNS = nanoTime();
+        asyncDurationNS = pauseTimeNS;
+        pauseUntilNS = asyncStartNS + asyncDurationNS;
         increasePauseTimeNS();
     }
 
@@ -107,11 +112,11 @@ public class LongPauser implements Pauser, TimingPauser {
      */
     @Override
     public boolean asyncPausing() {
-        return pauseUntilNS > nanoTime();
+        // Subtraction also measures a short interval across the signed nanoTime boundary.
+        return asyncDurationNS > 0 && Long.compareUnsigned(nanoTime() - asyncStartNS, asyncDurationNS) < 0;
     }
 
-    // Control async deadlines independently of scheduler delays in LongPauserTest.
-    // The production clock and exclusive end of the pause interval are unchanged.
+    // Control async deadlines independently of scheduler delays in LongPauserTest and LongAsyncIntervalTest.
     long nanoTime() {
         return System.nanoTime();
     }
