@@ -144,3 +144,9 @@ UNAVAILABLE. If the existing path cannot be resolved, registration reports FAILE
 be retried. A changed mount permanently marks its old handle REMOUNTED. Close it and register the new mount.
 The monitor disable property produces DISABLED and closing a handle produces CLOSED.
 Existing `pollDiskSpace` users continue to receive their unallocated-space notifications.
+
+A registered writer can call `mayAcceptWrites()` before accepting more work. A healthy sample
+allows 250 ms of grace after its normal expiry while the next probe is pending. The reported
+status still becomes `STALE` at expiry. Admission stops at the end of the grace period, or
+immediately on an observed failure, low space, remount or close. A probe that first completes
+after its own expiry cannot start a grace period.

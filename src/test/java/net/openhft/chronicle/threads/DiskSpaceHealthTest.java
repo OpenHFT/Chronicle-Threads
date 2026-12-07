@@ -155,8 +155,14 @@ class DiskSpaceHealthTest {
             await(() -> left.reading().status() == HEALTHY && right.reading().status() == HEALTHY);
             advance(750);
             assertTrue(entered.await(5, TimeUnit.SECONDS));
-            advance(2000);
+            advance(250);
             assertEquals(STALE, left.reading().status());
+            assertTrue(left.mayAcceptWrites());
+            advance(249);
+            assertTrue(left.mayAcceptWrites());
+            advance(1);
+            assertFalse(left.mayAcceptWrites());
+            advance(2000);
             await(() -> right.reading().sampledAtNanos() == now.get());
             assertEquals(HEALTHY, right.reading().status());
             assertEquals(2, calls.get());
@@ -198,6 +204,7 @@ class DiskSpaceHealthTest {
             advance(1100);
             release.countDown();
             await(() -> h.reading().status() == STALE);
+            assertFalse(h.mayAcceptWrites());
             second.countDown();
             await(() -> h.reading().status() == FAILED);
             advance(751);

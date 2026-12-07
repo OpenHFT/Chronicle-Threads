@@ -61,6 +61,12 @@ public interface DiskSpaceHealth extends Closeable {
 
     Reading reading();
 
+    /** A previously healthy sample admits writes for at most 250 ms after expiry.
+     * A failed probe, low space, remount or closed registration stops admission immediately. */
+    default boolean mayAcceptWrites() {
+        return reading().status() == Status.HEALTHY;
+    }
+
     /** Change the growth contract before using a sparse mapping or allowing unknown growth. */
     void growth(Growth growth);
 
