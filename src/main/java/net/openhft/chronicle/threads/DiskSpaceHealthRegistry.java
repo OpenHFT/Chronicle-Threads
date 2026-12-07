@@ -31,11 +31,14 @@ final class DiskSpaceHealthRegistry {
     private static final class Sample {
         final Reading value, expired;
         final long expiry;
+        final long admissionNanos;
 
-        Sample(Status status, long bytes, long start, long expiry) {
+        Sample(Status status, long bytes, long start, long expiry, long completed) {
             value = new Reading(status, bytes, start);
             expired = bytes < 0 ? value : new Reading(Status.STALE, bytes, start);
             this.expiry = expiry;
+            admissionNanos = status == Status.HEALTHY && completed - start < expiry
+                    ? expiry + TimeUnit.MILLISECONDS.toNanos(250) : 0;
         }
 
         Reading at(long now) {
@@ -44,7 +47,7 @@ final class DiskSpaceHealthRegistry {
     }
 
     private static Sample empty(Status status) {
-        return new Sample(status, -1, 0, 0);
+        return new Sample(status, -1, 0, 0, 0);
     }
 
     private static final Sample UNKNOWN = empty(Status.UNKNOWN);
@@ -70,6 +73,13 @@ final class DiskSpaceHealthRegistry {
 
         public Reading reading() {
             return current.at(clock.getAsLong());
+        }
+
+        @Override
+        public boolean mayAcceptWrites() {
+            Sample sample = current;
+            return sample.admissionNanos > 0
+                    && clock.getAsLong() - sample.value.sampledAtNanos() < sample.admissionNanos;
         }
 
         public void growth(Growth next) {
@@ -249,7 +259,7 @@ final class DiskSpaceHealthRegistry {
                                         bytes <= h.warning ? Status.LOW : Status.HEALTHY,
                                         bytes,
                                         start,
-                                        h.growth.expiryNanos);
+                                        h.growth.expiryNanos, clock.getAsLong());
                 }
             }
         } finally {
