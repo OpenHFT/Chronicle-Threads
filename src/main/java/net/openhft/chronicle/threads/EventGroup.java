@@ -322,12 +322,18 @@ public class EventGroup
 
     private void waitToStart(EventLoop waitfor) {
         // wait for core to start, We use a TimingPauser, previously we waited forever
-        TimingPauser timeoutPauser = Pauser.sleepy();
+        waitToStart(waitfor, Pauser.sleepy());
+    }
+
+    void waitToStart(EventLoop waitfor, TimingPauser timeoutPauser) {
         long waitStartTimeMs = System.currentTimeMillis();
         while (!waitfor.isAlive()) {
             try {
                 timeoutPauser.pause(WAIT_TO_START_MS, TimeUnit.MILLISECONDS);
             } catch (TimeoutException e) {
+                // The loop can start while this caller is paused or descheduled.
+                if (waitfor.isAlive())
+                    return;
                 long waitTime = System.currentTimeMillis() - waitStartTimeMs;
                 String coreState = core == null
                         ? "Core loop not configured"
