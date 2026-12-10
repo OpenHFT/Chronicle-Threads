@@ -170,7 +170,10 @@ public class LongPauser implements Pauser, TimingPauser {
     }
 
     private void increasePauseTimeNS() {
-        pauseTimeNS = Math.min(maxPauseTimeNS, pauseTimeNS + (pauseTimeNS >> 6) + 10_000);
+        long step = (pauseTimeNS >> 6) + 10_000;
+        long next = step > 0 && pauseTimeNS > Long.MAX_VALUE - step
+                ? Long.MAX_VALUE : pauseTimeNS + step;
+        pauseTimeNS = Math.min(maxPauseTimeNS, next);
     }
 
     private void recordYieldTime() {
