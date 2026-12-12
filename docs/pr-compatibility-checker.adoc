@@ -1,0 +1,20 @@
+= Qualifying a compatibility-checker repair
+:sectnums:
+:lang: en-GB
+
+Set `-Dchronicle.pr.compatibility=<qualified-plugin-version>` when running `mvn clean verify` to select a published checker repair.
+Use this when a checker defect prevents an otherwise successful build from reaching the compatibility result.
+The caller must have Maven access to the repository containing that version.
+
+The profile changes the plugin version for that invocation and enables its snapshot repository.
+It retains the existing compatibility check, reference release and required percentage.
+Ordinary builds continue to use the parent POM's checker version.
+Importing a different dependency BOM cannot change Maven plugin versions.
+This selection requires no saved CI configuration changes.
+
+== Dependency snapshots
+
+For a cross-repository PR trial, also set `-Dchronicle.pr.dependencies=<qualified-bom-version>`.
+This imports the selected BOM so the tested Core, Affinity and Test Framework producers are actually used.
+It is independent of the checker selector and does not build or publish those producers.
+Omitting the property retains the normal BOM. Confirm the selected versions with `mvn dependency:tree`.
