@@ -17,6 +17,17 @@ import java.util.concurrent.TimeoutException;
  * expected but the thread must remain responsive.</p>
  */
 public class YieldingPauser implements TimingPauser {
+    // TODO CORE-116: In 2027.x, yield by default when the configured maximum pause is zero.
+    static final boolean YIELD_AT_ZERO = Jvm.getBoolean("chronicle.threads.yieldAtZero");
+    static final int DEFAULT_MIN_BUSY = 2;
+
+    static TimingPauser forAvailableProcessors(int minBusy) {
+        SleepyWarning.warnSleepy();
+        if (Pauser.SLEEPY)
+            return Pauser.sleepy();
+        return Pauser.BALANCED ? Pauser.balanced() : new YieldingPauser(minBusy);
+    }
+
     final int minBusy;
     int count = 0;
     private long timePaused = 0;
@@ -137,7 +148,7 @@ public class YieldingPauser implements TimingPauser {
      */
     @Override
     public String toString() {
-        if (minBusy == 2)
+        if (minBusy == DEFAULT_MIN_BUSY)
             return "PauserMode.yielding";
         return "YieldingPauser{" +
                 "minBusy=" + minBusy +
