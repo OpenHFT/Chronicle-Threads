@@ -1,0 +1,10 @@
+= Event-loop startup at the deadline
+:sectnums:
+
+EventGroup rechecks whether a loop is alive when its timed pause expires.
+The loop may have started while the waiting caller was paused or descheduled.
+An observed live loop completes startup; an unstarted loop retains the existing
+timeout, diagnostic dump and original pause exception as its cause.
+
+EventGroupStartupDeadlineTest controls that boundary without sleeping or
+changing the production startup budget.
