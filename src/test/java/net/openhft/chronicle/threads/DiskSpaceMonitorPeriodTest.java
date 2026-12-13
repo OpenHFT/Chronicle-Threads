@@ -85,6 +85,10 @@ class DiskSpaceMonitorPeriodTest {
     private String runChild(String period) throws IOException, InterruptedException {
         List<String> cmd = new ArrayList<>();
         cmd.add(System.getProperty("java.home") + File.separator + "bin" + File.separator + "java");
+        // Core also searches parent directories and the classpath for system.properties.
+        File empty = new File(workDir, "empty.properties");
+        Files.createFile(empty.toPath());
+        cmd.add("-Dsystem.properties=" + empty.getAbsolutePath());
         if (period != null)
             cmd.add("-Dchronicle.disk.monitor.period=" + period);
         cmd.add("-cp");
