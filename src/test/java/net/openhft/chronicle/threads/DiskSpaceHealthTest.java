@@ -14,6 +14,7 @@ import net.openhft.chronicle.core.onoes.ExceptionKey;
 import net.openhft.chronicle.core.onoes.LogLevel;
 import net.openhft.chronicle.core.time.SetTimeProvider;
 import net.openhft.chronicle.core.time.SystemTimeProvider;
+import net.openhft.chronicle.testframework.Waiters;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -47,12 +48,12 @@ class DiskSpaceHealthTest {
         monitor.tick();
     }
 
-    private static void await(BooleanSupplier test) throws InterruptedException {
-        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
-        while (!test.getAsBoolean()) {
-            if (System.nanoTime() - deadline >= 0) fail("Probe timed out");
-            Thread.sleep(1);
-        }
+    private static void await(BooleanSupplier test) {
+        Waiters.builder(test::getAsBoolean)
+                .message("Disk space probe timed out")
+                .maxTimeToWaitMs(5000)
+                .checkIntervalMs(1)
+                .run();
     }
 
     @Test

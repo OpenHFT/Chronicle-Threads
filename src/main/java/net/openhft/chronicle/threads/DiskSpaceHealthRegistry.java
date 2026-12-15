@@ -21,6 +21,7 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.LongSupplier;
 
 final class DiskSpaceHealthRegistry {
@@ -29,7 +30,8 @@ final class DiskSpaceHealthRegistry {
     }
 
     private static final class Sample {
-        final Reading value, expired;
+        final Reading value;
+        final Reading expired;
         final long expiry;
         final long admissionNanos;
 
@@ -61,23 +63,23 @@ final class DiskSpaceHealthRegistry {
         Growth growth;
         long generation;
         Status reported = Status.UNKNOWN;
-        volatile Sample current;
+        private final AtomicReference<Sample> current;
 
         Handle(Path path, long warning, Store store, Growth growth, Sample initial) {
             this.path = path;
             this.warning = warning;
             this.store = store;
             this.growth = growth;
-            this.current = initial;
+            this.current = new AtomicReference<>(initial);
         }
 
         public Reading reading() {
-            return current.at(clock.getAsLong());
+            return current.get().at(clock.getAsLong());
         }
 
         @Override
         public boolean mayAcceptWrites() {
-            Sample sample = current;
+            Sample sample = current.get();
             return sample.admissionNanos > 0
                     && clock.getAsLong() - sample.value.sampledAtNanos() < sample.admissionNanos;
         }
@@ -87,14 +89,17 @@ final class DiskSpaceHealthRegistry {
             synchronized (DiskSpaceHealthRegistry.this) {
                 if (store == null || !store.handles.contains(this) || growth == next) return;
                 growth = next;
-                invalidate(this);
+                generation++;
+                current.set(UNKNOWN);
+                store.requested = true;
+                schedule(store);
             }
         }
 
         public void close() {
             synchronized (DiskSpaceHealthRegistry.this) {
-                if (current == CLOSED) return;
-                current = CLOSED;
+                if (current.get() == CLOSED) return;
+                current.set(CLOSED);
                 if (store != null && store.handles.remove(this)) {
                     handleCount--;
                     releaseIfIdle(store);
@@ -106,7 +111,8 @@ final class DiskSpaceHealthRegistry {
     private final class Store {
         final FileStore fs;
         final List<Handle> handles = new ArrayList<>();
-        boolean running, requested = true;
+        boolean running;
+        boolean requested = true;
         long started;
 
         Store(FileStore fs) {
@@ -116,7 +122,8 @@ final class DiskSpaceHealthRegistry {
 
     private final LongSupplier clock;
     private final Resolver resolver;
-    private final int storeLimit, handleLimit;
+    private final int storeLimit;
+    private final int handleLimit;
     private final Map<FileStore, Store> stores = new HashMap<>();
     private final ThreadPoolExecutor workers;
     private final ScheduledExecutorService timer;
@@ -158,13 +165,9 @@ final class DiskSpaceHealthRegistry {
         }
         synchronized (this) {
             if (closed) return new Handle(path, warning, null, growth, CLOSED);
-            Store store = stores.get(fs);
-            if (handleCount == handleLimit || (store == null && stores.size() == storeLimit))
+            if (handleCount == handleLimit || (stores.size() == storeLimit && !stores.containsKey(fs)))
                 return new Handle(path, warning, null, growth, empty(Status.UNAVAILABLE));
-            if (store == null) {
-                store = new Store(fs);
-                stores.put(fs, store);
-            }
+            Store store = stores.computeIfAbsent(fs, Store::new);
             Handle h = new Handle(path, warning, store, growth, UNKNOWN);
             store.handles.add(h);
             handleCount++;
@@ -176,19 +179,12 @@ final class DiskSpaceHealthRegistry {
         }
     }
 
-    private void invalidate(Handle h) {
-        h.generation++;
-        h.current = UNKNOWN;
-        h.store.requested = true;
-        schedule(h.store);
-    }
-
     synchronized void tick() {
         long now = clock.getAsLong();
         for (Store s : stores.values()) {
             long interval = Growth.ACCOUNTED.refreshNanos;
             for (Handle h : s.handles) {
-                Status status = h.current.at(now).status();
+                Status status = h.current.get().at(now).status();
                 reportTransition(h, status);
                 interval = Math.min(interval, h.growth.refreshNanos);
                 if (status == Status.FAILED || status == Status.STALE)
@@ -219,48 +215,30 @@ final class DiskSpaceHealthRegistry {
         workers.execute(() -> probe(s, batch, start));
     }
 
+    private static long usableSpace(FileStore fs) {
+        try {
+            return fs.getUsableSpace();
+        } catch (IOException | RuntimeException e) {
+            return -1;
+        }
+    }
+
+    private Status mountStatus(FileStore fs, Path path) {
+        try {
+            return fs.equals(resolver.store(path)) ? Status.HEALTHY : Status.REMOUNTED;
+        } catch (IOException | RuntimeException e) {
+            return Status.FAILED;
+        }
+    }
+
     private void probe(Store s, Map<Handle, Long> batch, long start) {
         try {
-            long bytes;
-            try {
-                bytes = s.fs.getUsableSpace();
-            } catch (IOException | RuntimeException e) {
-                bytes = -1;
-            }
+            long bytes = usableSpace(s.fs);
             Map<Path, Status> mounts = new HashMap<>();
             for (Map.Entry<Handle, Long> entry : batch.entrySet()) {
                 Handle h = entry.getKey();
-                Status mount =
-                        mounts.computeIfAbsent(
-                                h.path,
-                                p -> {
-                                    try {
-                                        return s.fs.equals(resolver.store(p))
-                                                ? Status.HEALTHY
-                                                : Status.REMOUNTED;
-                                    } catch (IOException | RuntimeException e) {
-                                        return Status.FAILED;
-                                    }
-                                });
-                synchronized (this) {
-                    if (h.current == CLOSED || h.generation != entry.getValue()) continue;
-                    if (mount == Status.REMOUNTED) {
-                        h.current = empty(Status.REMOUNTED);
-                        s.handles.remove(h);
-                        handleCount--;
-                        Jvm.warn()
-                                .on(
-                                        DiskSpaceHealth.class,
-                                        "Writer filesystem changed for " + h.path);
-                    } else if (bytes < 0 || mount == Status.FAILED) h.current = FAILED;
-                    else
-                        h.current =
-                                new Sample(
-                                        bytes <= h.warning ? Status.LOW : Status.HEALTHY,
-                                        bytes,
-                                        start,
-                                        h.growth.expiryNanos, clock.getAsLong());
-                }
+                Status mount = mounts.computeIfAbsent(h.path, p -> mountStatus(s.fs, p));
+                publish(h, entry.getValue(), mount, bytes, start);
             }
         } finally {
             synchronized (this) {
@@ -268,6 +246,21 @@ final class DiskSpaceHealthRegistry {
                 releaseIfIdle(s);
                 if (s.requested) schedule(s);
             }
+        }
+    }
+
+    private synchronized void publish(Handle h, long generation, Status mount, long bytes, long start) {
+        if (h.current.get() == CLOSED || h.generation != generation) return;
+        if (mount == Status.REMOUNTED) {
+            h.current.set(empty(Status.REMOUNTED));
+            h.store.handles.remove(h);
+            handleCount--;
+            Jvm.warn().on(DiskSpaceHealth.class, "Writer filesystem changed for " + h.path);
+        } else if (bytes < 0 || mount == Status.FAILED) {
+            h.current.set(FAILED);
+        } else {
+            Status status = bytes <= h.warning ? Status.LOW : Status.HEALTHY;
+            h.current.set(new Sample(status, bytes, start, h.growth.expiryNanos, clock.getAsLong()));
         }
     }
 
@@ -282,7 +275,7 @@ final class DiskSpaceHealthRegistry {
     synchronized void close() {
         closed = true;
         for (Store s : stores.values()) {
-            for (Handle h : s.handles) h.current = CLOSED;
+            for (Handle h : s.handles) h.current.set(CLOSED);
             s.handles.clear();
         }
         stores.clear();

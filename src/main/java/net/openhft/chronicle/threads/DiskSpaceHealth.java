@@ -24,7 +24,8 @@ public interface DiskSpaceHealth extends Closeable {
     enum Growth {
         SPARSE_OR_UNKNOWN(750, 1_000),
         ACCOUNTED(590_000, 600_000);
-        final long refreshNanos, expiryNanos;
+        final long refreshNanos;
+        final long expiryNanos;
 
         Growth(long refreshMillis, long expiryMillis) {
             this.refreshNanos = TimeUnit.MILLISECONDS.toNanos(refreshMillis);
