@@ -17,7 +17,7 @@ import java.util.concurrent.TimeoutException;
  * expected but the thread must remain responsive.</p>
  */
 public class YieldingPauser implements TimingPauser {
-    // TODO CORE-116: In 2027.x, yield by default when the configured maximum pause is zero.
+    // CORE-116 keeps yielding at zero opt-in until the planned 2027.x default change.
     static final boolean YIELD_AT_ZERO = Jvm.getBoolean("chronicle.threads.yieldAtZero");
     static final int DEFAULT_MIN_BUSY = 2;
 
