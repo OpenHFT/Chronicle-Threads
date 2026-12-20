@@ -23,6 +23,10 @@
     <packaging>bundle</packaging>
 
     <properties>
+        <!-- ReleaseAutomation updates chronicle.open.hft.version. Both command-line selectors share the same import. -->
+        <chronicle.open.hft.version>2026.0-SNAPSHOT</chronicle.open.hft.version>
+        <chronicle.pr.dependencies>${chronicle.open.hft.version}</chronicle.pr.dependencies>
+        <chronicle-bom.version>${chronicle.pr.dependencies}</chronicle-bom.version>
         <jacoco.line.coverage>0.7</jacoco.line.coverage>
         <jacoco.branch.coverage>0.6</jacoco.branch.coverage>
     </properties>
@@ -40,7 +44,7 @@
             <dependency>
                 <groupId>net.openhft</groupId>
                 <artifactId>chronicle-bom</artifactId>
-                <version>2026.0-SNAPSHOT</version>
+                <version>${chronicle-bom.version}</version>
                 <type>pom</type>
                 <scope>import</scope>
             </dependency>
@@ -249,34 +253,12 @@
 
     <profiles>
         <profile>
-            <id>pr-dependencies</id>
-            <activation>
-                <property>
-                    <name>chronicle.pr.dependencies</name>
-                </property>
-            </activation>
-            <dependencyManagement>
-                <dependencies>
-                    <dependency>
-                        <groupId>net.openhft</groupId>
-                        <artifactId>chronicle-bom</artifactId>
-                        <version>${chronicle.pr.dependencies}</version>
-                        <type>pom</type>
-                        <scope>import</scope>
-                    </dependency>
-                </dependencies>
-            </dependencyManagement>
-        </profile>
-        <profile>
             <id>pr-compatibility-checker</id>
             <activation>
                 <property>
                     <name>chronicle.pr.compatibility</name>
                 </property>
             </activation>
-            <!-- //! Plugin 1.0.13 can lose javap to SIGPIPE when inherited JVM options print a startup banner.
-                 Opt in to the qualified checker repair for this invocation; retain the existing execution and thresholds.
-                 Effective-POM controls check default and selected versions; real-checker controls retain rejection of incompatibility. -->
             <build>
                 <plugins>
                     <plugin>
