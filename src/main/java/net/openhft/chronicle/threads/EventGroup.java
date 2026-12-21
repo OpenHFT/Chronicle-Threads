@@ -290,27 +290,36 @@ public class EventGroup
      */
     @Override
     protected void performStart() {
-        if (core != null) {
-            core.start();
-            waitToStart(core);
+        try {
+            if (core != null) {
+                core.start();
+                waitToStart(core);
+            }
+            if (blocking != null)
+                blocking.start();
+
+            if (replication != null)
+                replication.start();
+
+            for (VanillaEventLoop concThread : concThreads) {
+                if (concThread != null)
+                    concThread.start();
+            }
+
+            monitor.start();
+            // this checks that the core threads have stalled
+            if (core != null)
+                addThreadMonitoring(MONITOR_INTERVAL_MS, core);
+
+            waitToStart(this);
+        } catch (Throwable t) {
+            try {
+                stop();
+            } catch (Throwable stopFailure) {
+                t.addSuppressed(stopFailure);
+            }
+            throw t;
         }
-        if (blocking != null)
-            blocking.start();
-
-        if (replication != null)
-            replication.start();
-
-        for (VanillaEventLoop concThread : concThreads) {
-            if (concThread != null)
-                concThread.start();
-        }
-
-        monitor.start();
-        // this checks that the core threads have stalled
-        if (core != null)
-            addThreadMonitoring(MONITOR_INTERVAL_MS, core);
-
-        waitToStart(this);
     }
 
     private void waitToStart(EventLoop waitfor) {
