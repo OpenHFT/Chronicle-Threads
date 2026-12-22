@@ -23,7 +23,6 @@
     <packaging>bundle</packaging>
 
     <properties>
-        <!-- ReleaseAutomation updates chronicle.open.hft.version. Both command-line selectors share the same import. -->
         <chronicle.open.hft.version>2026.0-SNAPSHOT</chronicle.open.hft.version>
         <chronicle.pr.dependencies>${chronicle.open.hft.version}</chronicle.pr.dependencies>
         <chronicle-bom.version>${chronicle.pr.dependencies}</chronicle-bom.version>
@@ -250,37 +249,5 @@
         </developerConnection>
         <tag>ea</tag>
     </scm>
-
-    <profiles>
-        <profile>
-            <id>pr-compatibility-checker</id>
-            <activation>
-                <property>
-                    <name>chronicle.pr.compatibility</name>
-                </property>
-            </activation>
-            <build>
-                <plugins>
-                    <plugin>
-                        <groupId>net.openhft</groupId>
-                        <artifactId>binary-compatibility-enforcer-plugin</artifactId>
-                        <version>${chronicle.pr.compatibility}</version>
-                    </plugin>
-                </plugins>
-            </build>
-            <pluginRepositories>
-                <pluginRepository>
-                    <id>chronicle-enterprise-snapshots</id>
-                    <url>https://nexus.chronicle.software/content/repositories/snapshots</url>
-                    <releases>
-                        <enabled>false</enabled>
-                    </releases>
-                    <snapshots>
-                        <enabled>true</enabled>
-                    </snapshots>
-                </pluginRepository>
-            </pluginRepositories>
-        </profile>
-    </profiles>
 
 </project>
