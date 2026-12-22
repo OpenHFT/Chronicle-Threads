@@ -6,7 +6,13 @@ package net.openhft.chronicle.threads;
 import java.io.Closeable;
 import java.util.concurrent.TimeUnit;
 
-/** A writer's registration with the disk monitor. Reading the handle performs no filesystem I/O. */
+/**
+ * A writer's registration with the disk monitor. Reading the handle performs no filesystem I/O.
+ *
+ * <p>A reading is the space that the filesystem reports for the registered directory. It excludes blocks
+ * reserved for root, and on Linux it includes a project quota that covers the directory. It does not include
+ * per-user or per-group quotas, so a writer can exceed one of those while its status is {@link Status#HEALTHY}.
+ */
 public interface DiskSpaceHealth extends Closeable {
     enum Status {
         UNKNOWN,

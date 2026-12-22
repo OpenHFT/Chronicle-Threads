@@ -132,12 +132,22 @@ transitions also report failures and expired readings. The example reserves its 
 for already accepted work. A fresh reading can reopen admission. Applications handle the
 outcome of a failed or ambiguous append separately.
 
+A reading is the space that the filesystem reports for the registered directory. It excludes
+blocks reserved for root. On ext4 it includes a project quota when the directory has a project
+ID and the project-inherit flag, set with `chattr -p <id> +P`. If a soft limit is set, the
+reading reaches zero at the soft limit, before writes fail.
+
+Per-user and per-group quotas are not included. A writer over its own user quota can read
+HEALTHY while its writes fail with "Disk quota exceeded". Give such a writer a project quota
+or its own filesystem, or check its quota separately.
+
 Sparse and unknown allocation targets a 750 ms interval and expires at one second.
 Use ACCOUNTED only when growth by every writer sharing the filesystem is independently bounded.
 It refreshes at 590 seconds and expires at 600 seconds. Call
 `growth(SPARSE_OR_UNKNOWN)` before allowing unknown growth. Expiry is measured from probe
 start, including time spent inside a blocked read. There is no filesystem-wide reservation
 of capacity. Filesystem probes for different stores run independently.
+Registrations on one store share a probe, which reads each registered directory.
 
 The JVM accepts up to 16 active stores and 256 active handles. Excess registrations report
 UNAVAILABLE. If the existing path cannot be resolved, registration reports FAILED and can
