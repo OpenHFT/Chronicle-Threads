@@ -59,14 +59,17 @@ final class DiskSpaceHealthRegistry {
     final class Handle implements DiskSpaceHealth {
         final Path path;
         final long warning;
+        /** Opened from {@link #path}, so it reports that directory rather than another one on the same store. */
+        final FileStore fs;
         final Store store;
         Growth growth;
         long generation;
         Status reported = Status.UNKNOWN;
         private final AtomicReference<Sample> current;
 
-        Handle(Path path, long warning, Store store, Growth growth, Sample initial) {
+        Handle(Path path, FileStore fs, long warning, Store store, Growth growth, Sample initial) {
             this.path = path;
+            this.fs = fs;
             this.warning = warning;
             this.store = store;
             this.growth = growth;
@@ -156,19 +159,19 @@ final class DiskSpaceHealthRegistry {
         Objects.requireNonNull(path);
         Objects.requireNonNull(growth);
         if (warning < 0) throw new IllegalArgumentException("Negative warning threshold");
-        if (disabled) return new Handle(path, warning, null, growth, empty(Status.DISABLED));
+        if (disabled) return new Handle(path, null, warning, null, growth, empty(Status.DISABLED));
         FileStore fs;
         try {
             fs = resolver.store(path);
         } catch (IOException | SecurityException e) {
-            return new Handle(path, warning, null, growth, FAILED);
+            return new Handle(path, null, warning, null, growth, FAILED);
         }
         synchronized (this) {
-            if (closed) return new Handle(path, warning, null, growth, CLOSED);
+            if (closed) return new Handle(path, null, warning, null, growth, CLOSED);
             if (handleCount == handleLimit || (stores.size() == storeLimit && !stores.containsKey(fs)))
-                return new Handle(path, warning, null, growth, empty(Status.UNAVAILABLE));
+                return new Handle(path, null, warning, null, growth, empty(Status.UNAVAILABLE));
             Store store = stores.computeIfAbsent(fs, Store::new);
-            Handle h = new Handle(path, warning, store, growth, UNKNOWN);
+            Handle h = new Handle(path, fs, warning, store, growth, UNKNOWN);
             store.handles.add(h);
             handleCount++;
             store.requested = true;
@@ -233,10 +236,13 @@ final class DiskSpaceHealthRegistry {
 
     private void probe(Store s, Map<Handle, Long> batch, long start) {
         try {
-            long bytes = usableSpace(s.fs);
+            // One filesystem can report different space for two directories, and a directory can be deleted
+            // while others stay in use. Read each path before checking that it is still on the same mount.
+            Map<Path, Long> usable = new HashMap<>();
             Map<Path, Status> mounts = new HashMap<>();
             for (Map.Entry<Handle, Long> entry : batch.entrySet()) {
                 Handle h = entry.getKey();
+                long bytes = usable.computeIfAbsent(h.path, p -> usableSpace(h.fs));
                 Status mount = mounts.computeIfAbsent(h.path, p -> mountStatus(s.fs, p));
                 publish(h, entry.getValue(), mount, bytes, start);
             }

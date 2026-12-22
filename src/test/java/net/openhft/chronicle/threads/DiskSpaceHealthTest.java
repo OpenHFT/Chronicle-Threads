@@ -18,11 +18,15 @@ import net.openhft.chronicle.testframework.Waiters;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 import java.io.IOException;
 import java.nio.file.FileStore;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.nio.file.attribute.FileAttributeView;
+import java.nio.file.attribute.FileStoreAttributeView;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -311,5 +315,110 @@ class DiskSpaceHealthTest {
                 DISABLED,
                 monitor.register(Paths.get("disabled"), 1, ACCOUNTED, true).reading().status());
         assertFalse(disabledTouched.get());
+    }
+
+    @Test
+    void directoriesOnOneFilesystemKeepTheirOwnUsableSpace() {
+        // An ext4 project quota gives two directories on one mount different usable space.
+        AtomicLong open = new AtomicLong(100 * MIB), limited = new AtomicLong(50 * MIB);
+        monitor = new DiskSpaceHealthRegistry(now::get, p -> new DirectoryStore(p.equals(a) ? open : limited), 1, 2);
+        DiskSpaceHealth first = monitor.register(a, 4 * MIB, SPARSE_OR_UNKNOWN, false);
+        DiskSpaceHealth second = monitor.register(b, 4 * MIB, SPARSE_OR_UNKNOWN, false);
+        await(() -> first.reading().status() == HEALTHY && second.reading().status() == HEALTHY);
+        assertEquals(100 * MIB, first.reading().usableBytes());
+        assertEquals(50 * MIB, second.reading().usableBytes());
+
+        limited.set(0);
+        advance(750);
+        await(() -> second.reading().sampledAtNanos() == now.get() && first.reading().sampledAtNanos() == now.get());
+        assertEquals(LOW, second.reading().status());
+        assertFalse(second.mayAcceptWrites());
+        assertEquals(HEALTHY, first.reading().status());
+    }
+
+    @Test
+    void deletingOneDirectoryDoesNotFailAnotherOnTheSameFilesystem(@TempDir Path root) throws Exception {
+        Path removed = Files.createDirectory(root.resolve("removed"));
+        Path kept = Files.createDirectory(root.resolve("kept"));
+        monitor = new DiskSpaceHealthRegistry(now::get, Files::getFileStore, 1, 2);
+        DiskSpaceHealth first = monitor.register(removed, 0, SPARSE_OR_UNKNOWN, false);
+        DiskSpaceHealth second = monitor.register(kept, 0, SPARSE_OR_UNKNOWN, false);
+        await(() -> first.reading().status() == HEALTHY && second.reading().status() == HEALTHY);
+
+        Files.delete(removed);
+        advance(750);
+        await(() -> first.reading().status() == FAILED && second.reading().status() != UNKNOWN
+                && (second.reading().status() == FAILED || second.reading().sampledAtNanos() == now.get()));
+        assertEquals(HEALTHY, second.reading().status());
+        assertTrue(second.mayAcceptWrites());
+    }
+
+    /** Equal to every other instance, as FileStore instances for one mount are, but with its own usable space. */
+    private static final class DirectoryStore extends FileStore {
+        private final AtomicLong usable;
+
+        DirectoryStore(AtomicLong usable) {
+            this.usable = usable;
+        }
+
+        @Override
+        public boolean equals(Object o) {
+            return o instanceof DirectoryStore;
+        }
+
+        @Override
+        public int hashCode() {
+            return 1;
+        }
+
+        @Override
+        public long getUsableSpace() {
+            return usable.get();
+        }
+
+        @Override
+        public long getTotalSpace() {
+            return Long.MAX_VALUE;
+        }
+
+        @Override
+        public long getUnallocatedSpace() {
+            return Long.MAX_VALUE;
+        }
+
+        @Override
+        public String name() {
+            return "shared";
+        }
+
+        @Override
+        public String type() {
+            return "fixture";
+        }
+
+        @Override
+        public boolean isReadOnly() {
+            return false;
+        }
+
+        @Override
+        public boolean supportsFileAttributeView(Class<? extends FileAttributeView> type) {
+            return false;
+        }
+
+        @Override
+        public boolean supportsFileAttributeView(String name) {
+            return false;
+        }
+
+        @Override
+        public <V extends FileStoreAttributeView> V getFileStoreAttributeView(Class<V> type) {
+            return null;
+        }
+
+        @Override
+        public Object getAttribute(String attribute) {
+            throw new UnsupportedOperationException();
+        }
     }
 }
