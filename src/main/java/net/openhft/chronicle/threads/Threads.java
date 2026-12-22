@@ -12,10 +12,14 @@ import org.jetbrains.annotations.NotNull;
 import java.lang.Thread.State;
 import java.lang.reflect.Field;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
+import java.util.WeakHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.LockSupport;
@@ -35,6 +39,8 @@ public enum Threads {
     private static final int MAX_DEPTH_TO_FOLLOW_DELEGATIONS = 20;
     static final long SHUTDOWN_WAIT_MILLIS = Jvm.getLong("SHUTDOWN_WAIT_MS", 500L);
     static final ThreadLocal<List<Object>> listTL = ThreadLocal.withInitial(ArrayList::new);
+    private static final Map<ExecutorService, NamedThreadFactory> EXECUTOR_THREAD_FACTORIES =
+            Collections.synchronizedMap(new WeakHashMap<>());
     static ExecutorFactory executorFactory;
 
     static {
@@ -202,13 +208,33 @@ public enum Threads {
         Threads.forEachThread(service, Thread::interrupt);
     }
 
+    static <T extends ExecutorService> T registerThreadFactory(@NotNull T service, @NotNull NamedThreadFactory factory) {
+        EXECUTOR_THREAD_FACTORIES.put(service, factory);
+        return service;
+    }
+
     static void forEachThread(ExecutorService service, Consumer<Thread> consumer) {
+        if (service == null)
+            return;
+        NamedThreadFactory registeredFactory = EXECUTOR_THREAD_FACTORIES.get(service);
+        if (registeredFactory != null) {
+            registeredFactory.forEachLiveThread(consumer);
+            return;
+        }
         try {
             if (!(service instanceof ThreadPoolExecutor))
                 service = resolveDelegatedExecutorServices(service);
             if (!(service instanceof ThreadPoolExecutor))
                 return;
-            final Set<Object> workers = Jvm.getValue(service, "workers");
+            final Set<Object> workers;
+            try {
+                workers = Jvm.getValue(service, "workers");
+            } catch (AssertionError e) {
+                // Not accessible without --add-opens=java.base/java.util.concurrent. Shutdown must still complete.
+                if (!forEachThreadOfUnsharedFactory((ThreadPoolExecutor) service, consumer))
+                    Jvm.debug().on(Threads.class, "Cannot visit the threads of " + service.getClass(), e);
+                return;
+            }
             if (workers == null) {
                 Jvm.warn().on(Threads.class, "Couldn't find workers for " + service.getClass());
                 return;
@@ -246,6 +272,32 @@ public enum Threads {
     }
 
     /**
+     * Visit the threads of a pool whose workers cannot be read, if its {@link NamedThreadFactory} only has threads
+     * in this pool. A factory shared with another pool has more threads than the pool has workers, and it is not known
+     * which of them belong to this pool.
+     * <p>
+     * The size is read after the threads are taken. If the factory created no thread in between, every worker counted
+     * is one of those threads, so when there are as many of each they are the same. If it did create one, a worker may
+     * have been replaced and the numbers say nothing, so no thread is visited.
+     * <p>
+     * This assumes that the factory of the pool was not changed after it started a worker.
+     *
+     * @return whether the threads were visited
+     */
+    static boolean forEachThreadOfUnsharedFactory(ThreadPoolExecutor pool, Consumer<Thread> consumer) {
+        ThreadFactory factory = pool.getThreadFactory();
+        if (!(factory instanceof NamedThreadFactory))
+            return false;
+        NamedThreadFactory namedFactory = (NamedThreadFactory) factory;
+        List<Thread> threads = new ArrayList<>();
+        long createdCount = namedFactory.addLiveThreadsTo(threads);
+        if (threads.size() != pool.getPoolSize() || namedFactory.createdCount() != createdCount)
+            return false;
+        threads.forEach(consumer);
+        return true;
+    }
+
+    /**
      * Recursively resolve DelegatedExecutorServices
      *
      * @param executorService An ExecutorService
@@ -270,8 +322,8 @@ public enum Threads {
                     return resolveDelegatedExecutorServices((ExecutorService) eFieldValue, depth + 1);
                 }
             }
-        } catch (IllegalAccessException | IllegalArgumentException error) {
-            // We can't access the field, move on
+        } catch (IllegalAccessException | RuntimeException error) {
+            // We can't access the field (e.g. without --add-opens=java.base/java.util.concurrent), move on
         }
         return executorService;
     }

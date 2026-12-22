@@ -28,9 +28,10 @@ public enum VanillaExecutorFactory implements ExecutorFactory {
     @Override
     public ExecutorService acquireExecutorService(String name, int threads, boolean daemon) {
         NamedThreadFactory threadFactory = new NamedThreadFactory(name, daemon);
-        return threads == 1
+        ExecutorService service = threads == 1
                 ? Executors.newSingleThreadExecutor(threadFactory)
                 : Executors.newFixedThreadPool(threads, threadFactory);
+        return Threads.registerThreadFactory(service, threadFactory);
     }
 
     /**
@@ -38,7 +39,8 @@ public enum VanillaExecutorFactory implements ExecutorFactory {
      */
     @Override
     public ScheduledExecutorService acquireScheduledExecutorService(String name, boolean daemon) {
-        return Executors.newSingleThreadScheduledExecutor(
-                new NamedThreadFactory(name, daemon));
+        NamedThreadFactory threadFactory = new NamedThreadFactory(name, daemon);
+        ScheduledExecutorService service = Executors.newSingleThreadScheduledExecutor(threadFactory);
+        return Threads.registerThreadFactory(service, threadFactory);
     }
 }

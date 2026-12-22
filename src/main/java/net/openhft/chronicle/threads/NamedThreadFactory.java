@@ -9,8 +9,14 @@ import net.openhft.chronicle.core.threads.CleaningThread;
 import net.openhft.chronicle.core.threads.ThreadDump;
 import org.jetbrains.annotations.NotNull;
 
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import java.util.Set;
+import java.util.WeakHashMap;
 import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Consumer;
 
 /**
  * Creates named threads within a dedicated group.  The first thread is named
@@ -25,6 +31,8 @@ public class NamedThreadFactory extends ThreadGroup implements ThreadFactory {
     private final Integer priority;
     private final StackTrace createdHere;
     private final boolean inEventLoop;
+    private final Set<Thread> createdThreads = Collections.synchronizedSet(Collections.newSetFromMap(new WeakHashMap<>()));
+    private long createdCount; // guarded by createdThreads
 
     public NamedThreadFactory(String name) {
         this(name, null, null);
@@ -72,7 +80,50 @@ public class NamedThreadFactory extends ThreadGroup implements ThreadFactory {
             t.setDaemon(daemonShadow);
         if (priority != null)
             t.setPriority(priority);
+        synchronized (createdThreads) {
+            createdThreads.add(t);
+            createdCount++;
+        }
         return t;
+    }
+
+    /**
+     * Visits every live (non-{@link Thread.State#TERMINATED}) thread created by this factory
+     * without requiring reflective access to {@code java.util.concurrent} internals.
+     *
+     * @param consumer action to invoke for each live thread
+     */
+    void forEachLiveThread(@NotNull Consumer<Thread> consumer) {
+        List<Thread> snapshot = new ArrayList<>();
+        addLiveThreadsTo(snapshot);
+        for (Thread t : snapshot) {
+            if (t.getState() != Thread.State.TERMINATED)
+                consumer.accept(t);
+        }
+    }
+
+    /**
+     * Adds every live thread created by this factory to the list.
+     *
+     * @return the {@link #createdCount()} that the threads were taken at
+     */
+    long addLiveThreadsTo(@NotNull List<Thread> threads) {
+        synchronized (createdThreads) {
+            for (Thread t : createdThreads) {
+                if (t != null && t.getState() != Thread.State.TERMINATED)
+                    threads.add(t);
+            }
+            return createdCount;
+        }
+    }
+
+    /**
+     * @return how many threads this factory has created, including those that have ended
+     */
+    long createdCount() {
+        synchronized (createdThreads) {
+            return createdCount;
+        }
     }
 
     /**
