@@ -304,7 +304,16 @@ class EventLoopConcurrencyStressTest extends ThreadsTestCommon {
                 await(cyclicBarrier);
                 while (!stopAddingHandlers && addedHandlers.size() < MAX_HANDLERS_TO_ADD) {
                     ControllableHandler handler = handlerSupplier.get();
-                    eventLoop.addHandler(handler);
+                    try {
+                        eventLoop.addHandler(handler);
+                    } catch (RejectedExecutionException rejected) {
+                        if (!eventLoop.isStopped() && !eventLoop.isClosing())
+                            throw new AssertionError("Only owner stop may reject registration", rejected);
+                        if (handler.loopStarted)
+                            throw new AssertionError("A rejected handler must remain caller-owned");
+                        handler.close();
+                        break;
+                    }
                     addedHandlers.add(handler);
                     pauseMicros(ThreadLocalRandom.current().nextInt(100, 300));
                 }

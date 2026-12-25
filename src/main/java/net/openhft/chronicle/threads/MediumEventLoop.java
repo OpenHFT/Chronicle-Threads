@@ -39,17 +39,23 @@ public class MediumEventLoop extends AbstractLifecycleEventLoop implements CoreE
     public static final int NO_CPU = -1;
 
     protected static final EventHandler[] NO_EVENT_HANDLERS = {};
-    /**
-     * This ensures only a single non-event-loop thread can add a handler at a time
-     */
-    private final transient Object addHandlerMutex = new Object();
-    private final transient Object startStopMutex = new Object();
+    // Runtime state excluded from Chronicle Wire marshalling.
+    @SuppressWarnings("java:S2065")
+    private final transient HandlerInbox inbox;
+    @SuppressWarnings("java:S2065")
+    private transient boolean submitted;
+    @SuppressWarnings("java:S2065")
+    private transient boolean starting;
+    private transient boolean stoppedAfterStart;
+    private transient boolean pendingFinished;
 
     @Nullable
     protected final transient EventLoop parent;
     @NotNull
     protected final transient ExecutorService service;
     protected final List<EventHandler> mediumHandlers = new CopyOnWriteArrayList<>();
+    // Retain the protected queue for subclasses and for unstarted handlers
+    // that have already been detached when shutdown seals the inbox.
     protected final ConcurrentLinkedQueue<EventHandler> newHandlers = new ConcurrentLinkedQueue<>();
     protected final Pauser pauser;
     protected final boolean daemon;
@@ -78,7 +84,13 @@ public class MediumEventLoop extends AbstractLifecycleEventLoop implements CoreE
                            final Pauser pauser,
                            final boolean daemon,
                            final String binding) {
+        this(parent, name, pauser, daemon, binding, new HandlerInbox());
+    }
+
+    MediumEventLoop(@Nullable EventLoop parent, String name, Pauser pauser, boolean daemon,
+                    String binding, HandlerInbox inbox) {
         super(name);
+        this.inbox = inbox;
         this.parent = parent;
         this.pauser = pauser;
         this.daemon = daemon;
@@ -139,16 +151,29 @@ public class MediumEventLoop extends AbstractLifecycleEventLoop implements CoreE
 
     @Override
     protected void performStart() {
-        synchronized (startStopMutex) {
-            try {
-                service.submit(this);
-            } catch (RejectedExecutionException e) {
-                if (!isStopped()) {
-                    closeAll();
-                    throw e;
-                }
-            }
+        inbox.signal(this::prepareOrStart);
+    }
+
+    // A pre-start installer hands the lists to the worker only after its last
+    // callback returns. A concurrent start records work and never waits for it.
+    private void prepareOrStart() {
+        if (submitted || isStopped())
+            return;
+        if (!isStarted()) {
+            inbox.drain(this::addNewHandler);
+            return;
         }
+        submitted = true;
+        try {
+            service.submit(this);
+        } catch (RejectedExecutionException e) {
+            if (!isStopped())
+                throw e;
+        }
+    }
+
+    boolean installingOnCurrentThread() {
+        return inbox.isDrainer();
     }
 
     @Override
@@ -163,22 +188,22 @@ public class MediumEventLoop extends AbstractLifecycleEventLoop implements CoreE
 
     @Override
     protected void performStopFromStarted() {
+        stoppedAfterStart = true;
         stopEventLoopThread();
     }
 
     private void stopEventLoopThread() {
-        synchronized (startStopMutex) {
+        inbox.seal();
+        try {
             unpause();
+        } finally {
             shutdownService();
         }
     }
 
     @Override
     public void addHandler(@NotNull final EventHandler handler) {
-        throwExceptionIfClosed();
-
-        // Thread-safe: external threads enqueue handlers while the loop
-        // thread holds {@code addHandlerMutex} during start-up.
+        rejectIfStopped();
 
         final HandlerPriority priority = handler.priority().alias();
         if (DEBUG_ADDING_HANDLERS)
@@ -196,46 +221,28 @@ public class MediumEventLoop extends AbstractLifecycleEventLoop implements CoreE
      * Add a handler in the appropriate way given the thread adding the handler and the state of the loop
      */
     protected void addHandlerInternal(@NotNull EventHandler handler) {
-        if (thread == null) {
-            if (!addHandlerBeforeStart(handler)) {
-                addHandlerAfterStart(handler);
-            }
-        } else if (thread == Thread.currentThread()) {
-            // The event loop thread adding a handler to itself
+        rejectIfStopped();
+        if (thread == Thread.currentThread() && !starting) {
+            if (inbox.isSealed())
+                throw new RejectedExecutionException(name() + ": handler admission is closed");
             addNewHandler(handler);
         } else {
-            addHandlerAfterStart(handler);
+            inbox.offer(this, handler);
+            handlerOffered();
         }
     }
 
-    /**
-     * This is the code used when any thread tries to add an event handler before a loop is started
-     */
-    private boolean addHandlerBeforeStart(@NotNull EventHandler handler) {
-        synchronized (addHandlerMutex) {
-            if (thread != null) {
-                // The loop started since the initial check, fall back to after-start behaviour
-                return false;
+    final void handlerOffered() {
+        if (!isStarted()) {
+            inbox.signal(this::prepareOrStart);
+        } else {
+            try {
+                pauser.unpause();
+            } catch (RuntimeException failure) {
+                // Ownership has already transferred to the loop.
+                Jvm.warn().on(getClass(), "Could not wake event loop", failure);
             }
-            addNewHandler(handler);
         }
-        return true;
-    }
-
-    /**
-     * This is the code executed when a non-event-loop thread wants to add a handler on a started loop
-     */
-    private void addHandlerAfterStart(@NotNull EventHandler handler) {
-        if (isStopped()) {
-            if (Jvm.isDebugEnabled(MediumEventLoop.class)) {
-                Jvm.debug().on(MediumEventLoop.class, "Aborted adding handler because event loop was stopped, handler=" + handler);
-            }
-            return;
-        }
-
-        newHandlers.offer(handler);
-
-        pauser.unpause();
     }
 
     @Override
@@ -246,28 +253,34 @@ public class MediumEventLoop extends AbstractLifecycleEventLoop implements CoreE
     @Override
     @SuppressWarnings("try")
     public void run() {
+        if (!inbox.enter())
+            return;
         try {
             try (AffinityLock lock = AffinityLock.acquireLock(binding)) {
-                // Make sure nobody's adding a handler while we do this
-                synchronized (addHandlerMutex) {
-                    thread = Thread.currentThread();
-                    loopStartedAllHandlers();
-                }
+                if (!isStarted())
+                    return;
+                thread = Thread.currentThread();
+                starting = true;
+                loopStartedAllHandlers();
+                starting = false;
+                acceptNewHandlers();
                 runLoop();
             } catch (ClosedIllegalStateException e) {
-                if (!isClosing()) {
-                    // Event loop isn't closed
-                    Jvm.rethrow(e);
-                }
-                // otherwise ignore, already closed
+                if (!isClosing())
+                    throw e;
             } finally {
-                loopFinishedAllHandlers();
-                loopStartNS = NOT_IN_A_LOOP;
-                thread = null;
+                inbox.drainSealed(newHandlers::offer);
+                if (thread != null)
+                    loopFinishedAllHandlers();
+                finishPending();
             }
         } catch (Throwable e) {
             Jvm.warn().on(getClass(), hasBeen("terminated due to exception"), e);
             stop();
+        } finally {
+            loopStartNS = NOT_IN_A_LOOP;
+            thread = null;
+            inbox.exit();
         }
     }
 
@@ -299,10 +312,6 @@ public class MediumEventLoop extends AbstractLifecycleEventLoop implements CoreE
         loopFinishedQuietly(highHandler);
         if (!mediumHandlers.isEmpty())
             mediumHandlers.forEach(Threads::loopFinishedQuietly);
-        newHandlers.forEach(eventHandler -> {
-                    Jvm.startup().on(getClass(), "Handler in newHandler was not accepted before loop finished " + eventHandler);
-                    loopFinishedQuietly(eventHandler);
-                });
     }
 
     /**
@@ -357,12 +366,6 @@ public class MediumEventLoop extends AbstractLifecycleEventLoop implements CoreE
 
     protected void runDaemonHandlers() {
         // Do nothing unless overridden
-    }
-
-    private void closeAll() {
-        closeAllHandlers();
-        Jvm.debug().on(getClass(), "Remaining handlers");
-        dumpRunningHandlers();
     }
 
     // Unrolled to avoid megamorphic call chains.
@@ -532,18 +535,34 @@ public class MediumEventLoop extends AbstractLifecycleEventLoop implements CoreE
     }
 
     private boolean acceptNewHandlers() {
-        boolean result = false;
+        boolean result = inbox.hasWork();
+        if (result)
+            inbox.drain(this::addNewHandler);
+        if (newHandlers.isEmpty())
+            return result;
         EventHandler handler;
-        while ((handler = newHandlers.poll()) != null) {
+        while (!inbox.isSealed() && !isStopped() && !isClosing() && (handler = newHandlers.poll()) != null) {
             addNewHandler(handler);
             result = true;
         }
         return result;
     }
 
+    // The owner may have detached a batch immediately before shutdown.
+    // Finish the unstarted tail with the other pending hand-offs.
+    final boolean retireIfStopped(EventHandler handler) {
+        if (isStopped() || isClosing() || inbox.isSealed()) {
+            newHandlers.offer(handler);
+            return true;
+        }
+        return false;
+    }
+
     @SuppressWarnings("fallthrough")
     protected void addNewHandler(@NotNull final EventHandler handler) {
         final HandlerPriority t1 = handler.priority();
+        if (retireIfStopped(handler))
+            return;
         switch (t1.alias()) {
             case HIGH:
                 if (updateHighHandler(handler)) {
@@ -559,7 +578,7 @@ public class MediumEventLoop extends AbstractLifecycleEventLoop implements CoreE
             case MEDIUM: {
                 if (!mediumHandlers.contains(handler)) {
                     clearUsedByThread(handler);
-                    handler.eventLoop(parent != null ? parent : this);
+                    eventLoopQuietly(parent != null ? parent : this, handler);
                     mediumHandlers.add(handler);
                     updateMediumHandlersArray();
                 }
@@ -637,10 +656,7 @@ public class MediumEventLoop extends AbstractLifecycleEventLoop implements CoreE
     protected void closeAllHandlers() {
         Closeable.closeQuietly(highHandler);
         closeAll(mediumHandlers);
-        newHandlers.forEach(eventHandler -> {
-                    Jvm.startup().on(getClass(), "Handler in newHandler was not accepted before close " + eventHandler);
-                    Closeable.closeQuietly(eventHandler);
-                });
+        newHandlers.forEach(Closeable::closeQuietly);
     }
 
     public void dumpRunningHandlers() {
@@ -669,17 +685,35 @@ public class MediumEventLoop extends AbstractLifecycleEventLoop implements CoreE
         try {
             super.performClose();
         } finally {
-            closeAllHandlers();
-            highHandler = EventHandlers.NOOP;
-            mediumHandlers.clear();
-            updateMediumHandlersArray();
-            newHandlers.clear();
+            inbox.closeWhenIdle(this::releaseHandlers);
         }
+    }
+
+    // Pending hand-offs can own resources released only by loopFinished.
+    private void finishPending() {
+        newHandlers.forEach(Threads::loopFinishedQuietly);
+        pendingFinished = true;
+    }
+
+    private void releaseHandlers() {
+        // Stop can overtake submission while the pre-start installer is in a
+        // callback, or shutdownNow can cancel the worker before run() begins.
+        // The last inbox user owns this fallback, so it cannot race run().
+        if (!pendingFinished) {
+            inbox.drainSealed(newHandlers::offer);
+            if (stoppedAfterStart)
+                finishPending();
+        }
+        closeAllHandlers();
+        highHandler = EventHandlers.NOOP;
+        mediumHandlers.clear();
+        updateMediumHandlersArray();
+        newHandlers.clear();
     }
 
     private void shutdownService() {
         LockSupport.unpark(thread);
-        if (privateGroup) {
+        if (privateGroup || thread == Thread.currentThread()) {
             service.shutdownNow();
             return;
         }
@@ -688,29 +722,32 @@ public class MediumEventLoop extends AbstractLifecycleEventLoop implements CoreE
         // run() sets the volatile field to null when the loop thread exits, which can happen at any
         // point in the wait below, so read the field once.
         final Thread thread = this.thread;
-        if (thread != null && thread != Thread.currentThread()) {
-            long startTimeMillis = System.currentTimeMillis();
-            long waitUntilMs = startTimeMillis;
-            thread.interrupt();
+        if (thread != null && thread != Thread.currentThread())
+            awaitShutdownThreadExit(thread);
+    }
 
-            for (int i = 1; i <= 50; i++) {
-                if (!thread.isAlive())
-                    break;
-                // we do this loop below to protect from Jvm.pause not pausing for as long as it should
-                waitUntilMs += i;
-                while (System.currentTimeMillis() < waitUntilMs)
-                    Jvm.pause(i);
+    private void awaitShutdownThreadExit(Thread loopThread) {
+        long startTimeMillis = System.currentTimeMillis();
+        long waitUntilMs = startTimeMillis;
+        loopThread.interrupt();
 
-                if (i == 35 || i == 50) {
-                    final StringBuilder sb = new StringBuilder();
-                    long ms = System.currentTimeMillis() - startTimeMillis;
-                    sb.append(name).append(": Shutting down thread is executing after ").
-                            append(ms).append("ms ").append(thread)
-                            .append(", " + "handlerCount=").append(nonDaemonHandlerCount());
-                    Jvm.trimStackTrace(sb, thread.getStackTrace());
-                    Jvm.warn().on(getClass(), sb.toString());
-                    dumpRunningHandlers();
-                }
+        for (int i = 1; i <= 50; i++) {
+            if (!loopThread.isAlive())
+                break;
+            // we do this loop below to protect from Jvm.pause not pausing for as long as it should
+            waitUntilMs += i;
+            while (System.currentTimeMillis() < waitUntilMs)
+                Jvm.pause(i);
+
+            if (i == 35 || i == 50) {
+                final StringBuilder sb = new StringBuilder();
+                long ms = System.currentTimeMillis() - startTimeMillis;
+                sb.append(name).append(": Shutting down thread is executing after ").
+                        append(ms).append("ms ").append(loopThread)
+                        .append(", " + "handlerCount=").append(nonDaemonHandlerCount());
+                Jvm.trimStackTrace(sb, loopThread.getStackTrace());
+                Jvm.warn().on(getClass(), sb.toString());
+                dumpRunningHandlers();
             }
         }
     }

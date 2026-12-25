@@ -16,8 +16,32 @@ Numbers are unique within the THR scope.
 * link:#THR-DOC-004[THR-DOC-004 Nine-Box taxonomy for requirements and decisions]
 * link:#THR-FN-005[THR-FN-005 EventGroup priority sets gate handler registration]
 * link:#THR-TEST-006[THR-TEST-006 Preserve first-attempt unit-test failures]
+* link:#THR-FN-037[THR-FN-037 Keep handler admission inside the stop boundary]
 
 == Decision Records
+
+[[THR-FN-037]]
+=== THR-FN-037 Keep handler admission inside the stop boundary
+
+Date:: 2026-10-27
+Context::
+* Lazy child creation could finish after a group's stop set was captured.
+* A stopped medium loop could silently discard a new handler, obscuring resource ownership.
+Decision Statement::
+* Each destination accepts pending handlers by compare-and-set. Sealing the same inbox prevents a late offer from escaping completion or close.
+* Losing admission throws `RejectedExecutionException`, as the `EventLoop.addHandler` contract in Chronicle Core requires. The caller retains ownership. A `ClosedIllegalStateException` thrown by a handler does not mean that the loop refused it. Once an offer succeeds, the destination owns cleanup, including on installation failure.
+* A lazy child's first offer also claims construction. Other producers can enqueue while the supplier runs. A child published after shutdown observes the stop and retires without starting. Close can release pending handlers even if the supplier has not returned.
+* Installers hand over to workers without waiting for callbacks. Shutdown interrupts workers without an admission barrier. In-flight registrations and workers defer final cleanup to the last user when necessary.
+Alternatives Considered::
+* A group monitor held across dispatch can deadlock with a startup callback that adds another handler. Removing only that monitor lets stop overtake the first offer to a newly created child.
+* Checking the lifecycle before offering to a separate queue leaves a gap between the check and publication.
+Validation::
+* `HandlerAdmissionRaceTest` covers re-entry, blocked suppliers, start and finish callbacks, ownership, failed installation, shutdown and close.
+* `EventLoopConcurrencyStressTest` exercises concurrent registration, start and stop. Native platform coverage is recorded separately.
+Impact & Consequences::
+* Medium and vanilla loops preserve the existing completion of pending hand-offs. TCP handlers release their buffers in `loopFinished`. If shutdown cancels the worker before it runs, close handles pending cleanup.
+* No callback runs under an admission monitor. Pending batches are detached in constant time and reversed by their owner for FIFO delivery. The empty check does not allocate.
+* A callback that ignores interruption can outlive bounded shutdown. Its handler is released after the callback returns. A failed child factory seals the affected slot, logs the failure and releases accepted handlers.
 
 [[THR-FN-001]]
 === THR-FN-001 Event loops are single-threaded for handler execution

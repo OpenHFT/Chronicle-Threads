@@ -13,7 +13,6 @@ import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
-import java.util.concurrent.RejectedExecutionException;
 import java.util.function.Supplier;
 
 import static net.openhft.chronicle.core.io.Closeable.closeQuietly;
@@ -41,6 +40,11 @@ public class BlockingEventLoop extends AbstractLifecycleEventLoop implements Eve
     private transient final EventLoop parent;
     @NotNull
     private transient final ExecutorService service;
+    // Runtime state excluded from Chronicle Wire marshalling.
+    @SuppressWarnings("java:S2065")
+    private final transient HandlerInbox inbox = new HandlerInbox();
+    @SuppressWarnings("java:S2065")
+    private transient boolean startedHandlers;
     private final List<EventHandler> handlers = new CopyOnWriteArrayList<>();
     private final List<Runner> runners = new CopyOnWriteArrayList<>();
     private final NamedThreadFactory threadFactory;
@@ -74,31 +78,50 @@ public class BlockingEventLoop extends AbstractLifecycleEventLoop implements Eve
      * @param handler to execute
      */
     @Override
-    public synchronized void addHandler(@NotNull final EventHandler handler) {
+    public void addHandler(@NotNull final EventHandler handler) {
+        rejectIfStopped();
         if (DEBUG_ADDING_HANDLERS)
             Jvm.debug().on(getClass(), "Adding " + handler.priority() + " " + handler + " to " + this.name);
-        if (isClosed())
-            throw new IllegalStateException("Event Group has been closed");
-        eventLoopQuietly(parent, handler);
-        this.handlers.add(handler);
-        if (isStarted())
-            this.startHandler(handler);
+        inbox.offer(this, handler);
+        inbox.signal(this::updateHandlers);
     }
 
     @Override
-    protected synchronized void performStart() {
-        handlers.forEach(this::startHandler);
+    protected void performStart() {
+        inbox.signal(this::updateHandlers);
+    }
+
+    private void updateHandlers() {
+        if (!startedHandlers && isStarted()) {
+            startedHandlers = true;
+            handlers.forEach(this::startHandler);
+        }
+        inbox.drain(this::register);
+    }
+
+    private void register(EventHandler handler) {
+        eventLoopQuietly(parent, handler);
+        handlers.add(handler);
+        if (startedHandlers)
+            startHandler(handler);
     }
 
     private void startHandler(final EventHandler handler) {
+        if (!isStarted())
+            return;
+        Runner runner = null;
         try {
-            final Runner runner = new Runner(handler, pauserSupplier.get());
+            runner = new Runner(handler, pauserSupplier.get());
             runners.add(runner);
             service.execute(runner);
-
-        } catch (RejectedExecutionException e) {
-            if (!service.isShutdown())
+        } catch (RuntimeException e) {
+            if (runner != null)
+                runners.remove(runner);
+            if (!service.isShutdown()) {
+                handlers.remove(handler);
+                closeQuietly(handler);
                 Jvm.warn().on(getClass(), e);
+            }
         }
     }
 
@@ -123,9 +146,11 @@ public class BlockingEventLoop extends AbstractLifecycleEventLoop implements Eve
          * It's necessary for blocking handlers to be interrupted, so they abort what they're
          * doing and run to completion immediately.
          */
+        inbox.seal();
         service.shutdownNow();
         unpause();
-        Threads.shutdown(service);
+        if (!isRunningOnThread(Thread.currentThread()))
+            Threads.shutdown(service);
     }
 
     @Override
@@ -136,8 +161,12 @@ public class BlockingEventLoop extends AbstractLifecycleEventLoop implements Eve
     @Override
     protected void performClose() {
         super.performClose();
-        closeQuietly(handlers);
-        runners.clear();
+        inbox.closeWhenIdle(() -> {
+            inbox.closePending();
+            closeQuietly(handlers);
+            handlers.clear();
+            runners.clear();
+        });
     }
 
     @Override
@@ -178,9 +207,21 @@ public class BlockingEventLoop extends AbstractLifecycleEventLoop implements Eve
 
         @Override
         public void run() {
+            if (!inbox.enter())
+                return;
             try {
-                throwExceptionIfClosed();
-                thread = Thread.currentThread();
+                runHandler();
+            } finally {
+                runners.remove(this);
+                inbox.exit();
+            }
+        }
+
+        private void runHandler() {
+            thread = Thread.currentThread();
+            if (!isStarted())
+                return;
+            try {
                 handler.loopStarted();
 
                 while (isStarted()) {
@@ -207,7 +248,6 @@ public class BlockingEventLoop extends AbstractLifecycleEventLoop implements Eve
                     handlers.remove(handler);
                     closeQuietly(handler);
                 }
-                runners.remove(this);
             }
         }
 
