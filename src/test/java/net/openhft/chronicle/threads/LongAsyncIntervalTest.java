@@ -24,6 +24,7 @@ class LongAsyncIntervalTest {
             super(0, 0, min, max, NANOSECONDS);
         }
 
+        @Override
         long nanoTime() {
             return now;
         }

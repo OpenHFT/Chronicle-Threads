@@ -35,8 +35,13 @@ public class LongPauser implements Pauser, TimingPauser {
     @Nullable
     private transient volatile Thread thread = null;
     private long yieldStart = 0;
+    // Retained for serialized field layout compatibility (see LongAsyncIntervalTest).
+    @SuppressWarnings("java:S1068")
     private long pauseUntilNS = 0;
+    // Excluded from Wire/reflective serialization to preserve field layout compatibility.
+    @SuppressWarnings("java:S2065")
     private transient long asyncStartNS;
+    @SuppressWarnings("java:S2065")
     private transient long asyncDurationNS;
 
     /**
