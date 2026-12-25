@@ -346,16 +346,25 @@ public class EventGroup
     }
 
     /**
-     * Starts the event loop and waits for the core (or monitor) event loop thread to start before returning
-     * (or timing out)
+     * A concurrent shutdown cancels startup. On failure, stop any children
+     * already started and preserve the original failure for the caller.
      */
     @Override
+    @SuppressWarnings("java:S1181") // Roll back even for errors and rethrown checked timeouts.
     protected void performStart() {
         try {
             startChildren();
-        } catch (ClosedIllegalStateException | RejectedExecutionException failure) {
-            if (!isStopped() && !isClosing())
-                throw failure;
+        } catch (Throwable failure) {
+            if ((failure instanceof ClosedIllegalStateException || failure instanceof RejectedExecutionException)
+                    && (isStopped() || isClosing()))
+                return;
+            try {
+                stop();
+            } catch (Throwable stopFailure) {
+                if (stopFailure != failure)
+                    failure.addSuppressed(stopFailure);
+            }
+            throw failure;
         }
     }
 
@@ -366,6 +375,9 @@ public class EventGroup
             if (!core.installingOnCurrentThread())
                 waitToStart(core);
         }
+        if (!isStarted() || isClosing())
+            return;
+
         if (blocking != null)
             blocking.start();
 
@@ -387,13 +399,18 @@ public class EventGroup
     }
 
     private void waitToStart(EventLoop waitfor) {
-        // wait for core to start, We use a TimingPauser, previously we waited forever
-        TimingPauser timeoutPauser = Pauser.sleepy();
+        waitToStart(waitfor, Pauser.sleepy());
+    }
+
+    void waitToStart(EventLoop waitfor, TimingPauser timeoutPauser) {
         long waitStartTimeMs = System.currentTimeMillis();
-        while (isStarted() && !waitfor.isAlive()) {
+        while (isStarted() && !isClosing() && !waitfor.isAlive()) {
             try {
                 timeoutPauser.pause(WAIT_TO_START_MS, TimeUnit.MILLISECONDS);
             } catch (TimeoutException e) {
+                // The child can start or the group can stop during the last pause.
+                if (waitfor.isAlive() || !isStarted() || isClosing())
+                    return;
                 long waitTime = System.currentTimeMillis() - waitStartTimeMs;
                 String coreState = core == null
                         ? "Core loop not configured"
