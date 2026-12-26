@@ -182,6 +182,14 @@ During bursts, it processes events with low latency.
 * `thread-security-review.adoc` (Security posture)
 * `thread-safety-guide.adoc` (Confinement practices)
 
+=== THR-FN-037 Handler admission during stop
+
+* `EventGroup` and each destination must reject registration after `STOPPING` wins admission. A rejected handler remains caller-owned and receives no lifecycle callbacks.
+* A lazy child and its first handler share one admission decision. Stop must account for that handler while construction is in progress. A late child must never escape shutdown.
+* No admission path may wait for a callback, child supplier or worker while holding a monitor. An external add must be able to complete during startup or reject during finalisation.
+* Preserve medium and vanilla completion of pending hand-offs on shutdown. A handler accepted by a running loop may own resources released only by `loopFinished`, even before its first action. Close accepted handlers exactly once without racing active callbacks.
+* Exercise these boundaries with latch-controlled tests and concurrent producers. Record native platform coverage separately.
+
 [[open-issues]]
 == Open Issues / Future Enhancements
 

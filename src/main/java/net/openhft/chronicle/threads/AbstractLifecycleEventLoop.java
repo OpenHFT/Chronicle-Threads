@@ -10,6 +10,7 @@ import net.openhft.chronicle.core.threads.EventHandler;
 import net.openhft.chronicle.core.threads.EventLoop;
 import org.jetbrains.annotations.NotNull;
 
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -45,6 +46,14 @@ public abstract class AbstractLifecycleEventLoop extends AbstractCloseable imple
     private final transient long awaitTerminationTimeoutMs;
     protected final String name;
     volatile boolean privateGroup;
+    // Runtime state, not configuration: transient keeps it out of Wire marshalling.
+    @SuppressWarnings("java:S2065")
+    private final transient AtomicReference<Thread> stoppingThread = new AtomicReference<>();
+
+    final void rejectIfStopped() {
+        if (isStopped() || isClosing())
+            throw new RejectedExecutionException(name + ": handler admission is closed");
+    }
 
     /**
      * Create an instance with the supplied name.
@@ -97,22 +106,23 @@ public abstract class AbstractLifecycleEventLoop extends AbstractCloseable imple
 
     @Override
     public final void stop() {
-        if (lifecycle.compareAndSet(EventLoopLifecycle.NEW, EventLoopLifecycle.STOPPING)) {
-            try {
+        boolean wasNew = lifecycle.compareAndSet(EventLoopLifecycle.NEW, EventLoopLifecycle.STOPPING);
+        if (!wasNew && !lifecycle.compareAndSet(EventLoopLifecycle.STARTED, EventLoopLifecycle.STOPPING)) {
+            // A callback cannot join the thread which is waiting for that callback.
+            if (lifecycle.get() == EventLoopLifecycle.STOPPING && stoppingThread.get() != Thread.currentThread()
+                    && !isRunningOnThread(Thread.currentThread()))
+                awaitTermination();
+            return;
+        }
+        stoppingThread.set(Thread.currentThread());
+        try {
+            if (wasNew)
                 performStopFromNew();
-            } finally {
-                // A stop callback that throws must not leave the loop in STOPPING, or every later
-                // stop() and close() waits for a transition that never comes.
-                lifecycle.set(EventLoopLifecycle.STOPPED);
-            }
-        } else if (lifecycle.compareAndSet(EventLoopLifecycle.STARTED, EventLoopLifecycle.STOPPING)) {
-            try {
+            else
                 performStopFromStarted();
-            } finally {
-                lifecycle.set(EventLoopLifecycle.STOPPED);
-            }
-        } else {
-            awaitTermination();
+        } finally {
+            lifecycle.set(EventLoopLifecycle.STOPPED);
+            stoppingThread.set(null);
         }
     }
 

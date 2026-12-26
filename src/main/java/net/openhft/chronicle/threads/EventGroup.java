@@ -4,6 +4,7 @@
 package net.openhft.chronicle.threads;
 
 import net.openhft.chronicle.core.Jvm;
+import net.openhft.chronicle.core.io.ClosedIllegalStateException;
 import net.openhft.chronicle.core.threads.EventHandler;
 import net.openhft.chronicle.core.threads.EventLoop;
 import net.openhft.chronicle.core.threads.HandlerPriority;
@@ -14,6 +15,7 @@ import org.jetbrains.annotations.NotNull;
 
 import java.util.*;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -60,6 +62,7 @@ public class EventGroup
 
     public static final int CONC_THREADS = Jvm.getInteger("eventGroup.conc.threads",
             Jvm.getInteger("CONC_THREADS", Math.max(1, Runtime.getRuntime().availableProcessors() / 4)));
+    private static final int REPLICATION_SLOT = -1;
     private static final long REPLICATION_MONITOR_INTERVAL_MS = Jvm.getLong("REPLICATION_MONITOR_INTERVAL_MS", 500L);
     private static final long MONITOR_INTERVAL_MS = Jvm.getLong("MONITOR_INTERVAL_MS", 100L);
     static final Integer REPLICATION_EVENT_PAUSE_TIME = Jvm.getInteger("replicationEventPauseTime", 20);
@@ -68,7 +71,7 @@ public class EventGroup
     private final AtomicInteger counter = new AtomicInteger();
     @NotNull
     private final MonitorEventLoop monitor;
-    private final CoreEventLoop core;
+    private final MediumEventLoop core;
     private final BlockingEventLoop blocking;
     @NotNull
     private final Pauser pauser;
@@ -82,7 +85,14 @@ public class EventGroup
     private final boolean daemon;
 
     private final Pauser replicationPauser;
-    private VanillaEventLoop replication;
+    // Published once on lazy creation via volatile reference write.
+    @SuppressWarnings("java:S3077")
+    private volatile VanillaEventLoop replication;
+    // Runtime state excluded from Chronicle Wire marshalling.
+    @SuppressWarnings("java:S2065")
+    private final transient HandlerInbox replicationInbox = new HandlerInbox();
+    @SuppressWarnings("java:S2065")
+    private final transient List<HandlerInbox> concurrentInboxes = new ArrayList<>();
 
     @Deprecated(/* Instead use EventGroupBuilder. TODO: make package-private and undeprecate in x.28, as only EventGroupBuilder should be using */)
     @SuppressWarnings({"this-escape", "deprecation"})
@@ -128,7 +138,10 @@ public class EventGroup
             blocking = priorities.contains(HandlerPriority.BLOCKING) ? new BlockingEventLoop(this, nameWithSlash() + "blocking-event-loop", blockingPauserSupplier) : null;
             closeable.add(blocking);
             if (priorities.contains(HandlerPriority.CONCURRENT))
-                IntStream.range(0, concThreadsNum).forEach(i -> concThreads.add(null));
+                IntStream.range(0, concThreadsNum).forEach(i -> {
+                    concThreads.add(null);
+                    concurrentInboxes.add(new HandlerInbox());
+                });
 
             singleThreadedCheckDisabled(true);
 
@@ -147,40 +160,87 @@ public class EventGroup
         return EventGroupBuilder.builder();
     }
 
-    @SuppressWarnings("deprecation")
-    private synchronized VanillaEventLoop getReplication() {
-        if (replication == null) {
-            final Pauser newReplicationPauser = replicationPauser != null ? replicationPauser : Pauser.balancedUpToMillis(REPLICATION_EVENT_PAUSE_TIME);
-            replication = new VanillaEventLoop(this, nameWithSlash() + "replication-event-loop", newReplicationPauser,
-                    REPLICATION_EVENT_PAUSE_TIME, daemon, bindingReplication, EnumSet.of(HandlerPriority.REPLICATION, HandlerPriority.REPLICATION_TIMER));
-
-            addThreadMonitoring(REPLICATION_MONITOR_INTERVAL_MS, replication);
-            if (isAlive())
-                replication.start();
-            monitor.addHandler(PauserMonitorFactory.load().pauserMonitor(newReplicationPauser, nameWithSlash() + "replication pauser", 300));
-        }
-        return replication;
+    private VanillaEventLoop child(int slot) {
+        return slot == REPLICATION_SLOT ? replication : concThreads.get(slot);
     }
 
-    private void addThreadMonitoring(long replicationMonitorIntervalMs, CoreEventLoop replication) {
+    private void addToChild(int slot, EventHandler handler) {
+        VanillaEventLoop loop = child(slot);
+        if (loop != null) {
+            loop.addHandler(handler);
+            return;
+        }
+
+        HandlerInbox inbox = slot == REPLICATION_SLOT ? replicationInbox : concurrentInboxes.get(slot);
+        // Only the first offer can see an empty inbox before publication. The
+        // child consumes this very inbox, so there is no second hand-off to lose.
+        boolean first = inbox.offer(this, handler);
+        loop = child(slot);
+        if (loop != null) {
+            loop.handlerOffered();
+        } else if (first) {
+            createChild(slot, inbox);
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    private void createChild(int slot, HandlerInbox inbox) {
+        boolean replicating = slot == REPLICATION_SLOT;
+        String childName = nameWithSlash() + (replicating ? "replication-event-loop" : "conc-event-loop-" + slot);
+        VanillaEventLoop loop;
+        Pauser childPauser;
+        try {
+            childPauser = replicating ? replicationPauser() : Objects.requireNonNull(concPauserSupplier.get());
+            loop = new VanillaEventLoop(this, childName, childPauser, REPLICATION_EVENT_PAUSE_TIME, daemon,
+                    replicating ? bindingReplication : concBinding, replicating
+                    ? EnumSet.of(HandlerPriority.REPLICATION, HandlerPriority.REPLICATION_TIMER)
+                    : EnumSet.of(HandlerPriority.CONCURRENT), inbox);
+        } catch (RuntimeException failure) {
+            // Other producers may already have returned. All accepted entries
+            // remain ours, including the one that claimed construction.
+            inbox.closePending();
+            Jvm.warn().on(getClass(), "Could not create " + childName, failure);
+            return;
+        }
+
+        if (replicating)
+            replication = loop;
+        else
+            concThreads.set(slot, loop);
+
+        startOrRetireChild(loop, childPauser, childName);
+    }
+
+    private void startOrRetireChild(VanillaEventLoop loop, Pauser childPauser, String childName) {
+        // Publish before checking stop. Either the stop snapshot sees this
+        // child, or the creator observes shutdown and retires it here.
+        if (isStopped() || isClosing()) {
+            loop.stop();
+            if (isClosing())
+                loop.close();
+            return;
+        }
+        try {
+            if (isStarted())
+                loop.start();
+            else
+                loop.handlerOffered();
+            addThreadMonitoring(REPLICATION_MONITOR_INTERVAL_MS, loop);
+            monitor.addHandler(PauserMonitorFactory.load().pauserMonitor(childPauser, childName + " pauser", 300));
+        } catch (RuntimeException failure) {
+            if (!isStopped() && !isClosing())
+                Jvm.warn().on(getClass(), "Could not start or monitor " + childName, failure);
+        }
+    }
+
+    private Pauser replicationPauser() {
+        return replicationPauser != null ? replicationPauser : Pauser.balancedUpToMillis(REPLICATION_EVENT_PAUSE_TIME);
+    }
+
+    private void addThreadMonitoring(long intervalMs, CoreEventLoop loop) {
         if (ENABLE_LOOP_BLOCK_MONITOR)
             monitor.addHandler(new ThreadMonitorHarness(new EventLoopThreadHolder(
-                    TimeUnit.NANOSECONDS.convert(replicationMonitorIntervalMs, TimeUnit.MILLISECONDS), replication)));
-    }
-
-    @SuppressWarnings("deprecation")
-    private synchronized VanillaEventLoop getConcThread(int n) {
-        VanillaEventLoop loop = concThreads.get(n);
-        if (loop == null) {
-            loop = new VanillaEventLoop(this, nameWithSlash() + "conc-event-loop-" + n, concPauserSupplier.get(),
-                    REPLICATION_EVENT_PAUSE_TIME, daemon, concBinding, EnumSet.of(HandlerPriority.CONCURRENT));
-            concThreads.set(n, loop);
-            addThreadMonitoring(REPLICATION_MONITOR_INTERVAL_MS, loop);
-            if (isAlive())
-                loop.start();
-            monitor.addHandler(PauserMonitorFactory.load().pauserMonitor(pauser, nameWithSlash() + "conc-event-loop-" + n + " pauser", 300));
-        }
-        return loop;
+                    TimeUnit.NANOSECONDS.convert(intervalMs, TimeUnit.MILLISECONDS), loop)));
     }
 
     @Override
@@ -209,9 +269,10 @@ public class EventGroup
      */
     @Override
     public void addHandler(@NotNull final EventHandler handler) {
-        throwExceptionIfClosed();
+        rejectIfStopped();
 
         HandlerPriority t1 = handler.priority();
+        rejectIfStopped();
         switch (t1) {
             case MONITOR:
                 monitor.addHandler(handler);
@@ -241,13 +302,13 @@ public class EventGroup
                 if (t1 == HandlerPriority.REPLICATION_TIMER && !priorities.contains(HandlerPriority.REPLICATION_TIMER))
                     throw new IllegalStateException("Cannot add REPLICATION_TIMER " + handler + " to " + name);
 
-                getReplication().addHandler(handler);
+                addToChild(REPLICATION_SLOT, handler);
                 break;
 
             case CONCURRENT: {
                 if (concThreads.isEmpty())
                     throw new IllegalStateException("Cannot add CONCURRENT " + handler + " to " + name);
-                getConcThread(counter.getAndIncrement() % concThreads.size()).addHandler(handler);
+                addToChild(Math.floorMod(counter.getAndIncrement(), concThreads.size()), handler);
                 break;
             }
 
@@ -285,15 +346,38 @@ public class EventGroup
     }
 
     /**
-     * Starts the event loop and waits for the core (or monitor) event loop thread to start before returning
-     * (or timing out)
+     * A concurrent shutdown cancels startup. On failure, stop any children
+     * already started and preserve the original failure for the caller.
      */
     @Override
+    @SuppressWarnings("java:S1181") // Roll back even for errors and rethrown checked timeouts.
     protected void performStart() {
+        try {
+            startChildren();
+        } catch (Throwable failure) {
+            if ((failure instanceof ClosedIllegalStateException || failure instanceof RejectedExecutionException)
+                    && (isStopped() || isClosing()))
+                return;
+            try {
+                stop();
+            } catch (Throwable stopFailure) {
+                if (stopFailure != failure)
+                    failure.addSuppressed(stopFailure);
+            }
+            throw failure;
+        }
+    }
+
+    private void startChildren() {
         if (core != null) {
             core.start();
-            waitToStart(core);
+            // A pre-start eventLoop callback may itself start the group.
+            if (!core.installingOnCurrentThread())
+                waitToStart(core);
         }
+        if (!isStarted() || isClosing())
+            return;
+
         if (blocking != null)
             blocking.start();
 
@@ -307,20 +391,26 @@ public class EventGroup
 
         monitor.start();
         // this checks that the core threads have stalled
-        if (core != null)
+        if (core != null && isStarted())
             addThreadMonitoring(MONITOR_INTERVAL_MS, core);
 
-        waitToStart(this);
+        if (core == null || !core.installingOnCurrentThread())
+            waitToStart(this);
     }
 
     private void waitToStart(EventLoop waitfor) {
-        // wait for core to start, We use a TimingPauser, previously we waited forever
-        TimingPauser timeoutPauser = Pauser.sleepy();
+        waitToStart(waitfor, Pauser.sleepy());
+    }
+
+    void waitToStart(EventLoop waitfor, TimingPauser timeoutPauser) {
         long waitStartTimeMs = System.currentTimeMillis();
-        while (!waitfor.isAlive()) {
+        while (isStarted() && !isClosing() && !waitfor.isAlive()) {
             try {
                 timeoutPauser.pause(WAIT_TO_START_MS, TimeUnit.MILLISECONDS);
             } catch (TimeoutException e) {
+                // The child can start or the group can stop during the last pause.
+                if (waitfor.isAlive() || !isStarted() || isClosing())
+                    return;
                 long waitTime = System.currentTimeMillis() - waitStartTimeMs;
                 String coreState = core == null
                         ? "Core loop not configured"
@@ -371,13 +461,29 @@ public class EventGroup
     }
 
     private void performStop() {
+        replicationInbox.seal();
+        concurrentInboxes.forEach(HandlerInbox::seal);
+        List<AbstractLifecycleEventLoop> children = new ArrayList<>(concThreads);
+        children.add(replication);
+        children.add(blocking);
+        children.add(core);
         monitor.stop();
-        if (privateGroup && core != null && core.isRunningOnThread(Thread.currentThread())) {
-            // shutdownNow() on a private core loop interrupts this thread, so stop the other loops before the core loop.
-            EventLoops.stopAll(concThreads, replication, blocking);
-            core.stop();
-        } else {
-            EventLoops.stopAll(concThreads, replication, core, blocking);
+        // Never ask the common pool to join the callback performing this stop.
+        Thread caller = Thread.currentThread();
+        AbstractLifecycleEventLoop current = null;
+        for (AbstractLifecycleEventLoop loop : children) {
+            if (loop != null && loop.isRunningOnThread(caller)) {
+                current = loop;
+                break;
+            }
+        }
+        if (current != null)
+            children.remove(current);
+        try {
+            EventLoops.stopAll(children);
+        } finally {
+            if (current != null)
+                current.stop();
         }
     }
 
@@ -401,7 +507,11 @@ public class EventGroup
         );
 
         closeQuietly(concThreads);
-        awaitTermination();
+        if (replication == null)
+            replicationInbox.closePending();
+        for (int i = 0; i < concThreads.size(); i++)
+            if (concThreads.get(i) == null)
+                concurrentInboxes.get(i).closePending();
     }
 
     @Override
@@ -411,9 +521,15 @@ public class EventGroup
 
     @Override
     public boolean isRunningOnThread(Thread thread) {
-        return core != null && core.isRunningOnThread(thread) ||
-               blocking != null && blocking.isRunningOnThread(thread) ||
-               monitor.isRunningOnThread(thread);
+        if (core != null && core.isRunningOnThread(thread) ||
+                blocking != null && blocking.isRunningOnThread(thread) ||
+                monitor.isRunningOnThread(thread) ||
+                replication != null && replication.isRunningOnThread(thread))
+            return true;
+        for (VanillaEventLoop child : concThreads)
+            if (child != null && child.isRunningOnThread(thread))
+                return true;
+        return false;
     }
 
     @Override
