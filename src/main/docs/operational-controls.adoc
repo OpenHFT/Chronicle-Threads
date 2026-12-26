@@ -47,6 +47,8 @@ Review hot-spots ::
 
 == Startup, Shutdown, and Recovery
 
+If the caller is interrupted while `Threads.shutdown` waits for tasks to finish, it cancels outstanding tasks with `shutdownNow` and restores the caller's interrupt status; tasks must cooperate with interruption to stop.
+
 Why ::
 Predictable lifecycle management prevents resource leaks and eases maintenance.
 
