@@ -148,14 +148,16 @@ public enum Threads {
         Threads.unpark(service);
         try {
 
-            if (service.awaitTermination(SHUTDOWN_WAIT_MILLIS, TimeUnit.MILLISECONDS))
-                return;
-            service.shutdownNow();
-            if (service.awaitTermination(10, TimeUnit.MILLISECONDS))
-                return;
-            if (!(service instanceof ThreadPoolExecutor))
-                Jvm.warn().on(Threads.class, "*** FAILED TO TERMINATE " + service);
-            warnRunningThreads(service);
+            if (!service.awaitTermination(SHUTDOWN_WAIT_MILLIS, TimeUnit.MILLISECONDS)) {
+                service.shutdownNow();
+
+                if (!service.awaitTermination(10, TimeUnit.MILLISECONDS)) {
+                    if (!(service instanceof ThreadPoolExecutor)) {
+                        Jvm.warn().on(Threads.class, "*** FAILED TO TERMINATE " + service);
+                    }
+                    warnRunningThreads(service);
+                }
+            }
         } catch (InterruptedException e) {
             try {
                 service.shutdownNow();
