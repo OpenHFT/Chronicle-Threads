@@ -91,7 +91,10 @@ public class LongPauser implements Pauser, TimingPauser {
      */
     @Override
     public void asyncPause() {
-        pauseUntilNS = System.nanoTime() + pauseTimeNS;
+        long until = nanoTime() + pauseTimeNS;
+        // 0 marks "not pausing" (initial state and after reset()); avoid storing 0 on wrap.
+        pauseUntilNS = pauseTimeNS <= 0 ? 0
+                : (until == 0 ? (pauseTimeNS == Long.MAX_VALUE ? -1 : 1) : until);
         increasePauseTimeNS();
     }
 
@@ -102,7 +105,12 @@ public class LongPauser implements Pauser, TimingPauser {
      */
     @Override
     public boolean asyncPausing() {
-        return pauseUntilNS > System.nanoTime();
+        return pauseUntilNS != 0 && pauseUntilNS - nanoTime() > 0;
+    }
+
+    // Control async deadlines independently of scheduler delays in LongPauserTest and LongAsyncIntervalTest.
+    long nanoTime() {
+        return System.nanoTime();
     }
 
     private void showPauses() {
@@ -159,7 +167,10 @@ public class LongPauser implements Pauser, TimingPauser {
     }
 
     private void increasePauseTimeNS() {
-        pauseTimeNS = Math.min(maxPauseTimeNS, pauseTimeNS + (pauseTimeNS >> 6) + 10_000);
+        long step = (pauseTimeNS >> 6) + 10_000;
+        long next = step > 0 && pauseTimeNS > Long.MAX_VALUE - step
+                ? Long.MAX_VALUE : pauseTimeNS + step;
+        pauseTimeNS = Math.min(maxPauseTimeNS, next);
     }
 
     private void recordYieldTime() {
