@@ -35,14 +35,7 @@ public class LongPauser implements Pauser, TimingPauser {
     @Nullable
     private transient volatile Thread thread = null;
     private long yieldStart = 0;
-    // Retained for serialized field layout compatibility (see LongAsyncIntervalTest).
-    @SuppressWarnings("java:S1068")
     private long pauseUntilNS = 0;
-    // Excluded from Wire/reflective serialization to preserve field layout compatibility.
-    @SuppressWarnings("java:S2065")
-    private transient long asyncStartNS;
-    @SuppressWarnings("java:S2065")
-    private transient long asyncDurationNS;
 
     /**
      * Creates a pauser that progressively backs off from busy work to sleep.
@@ -72,7 +65,6 @@ public class LongPauser implements Pauser, TimingPauser {
         }
         pauseTimeNS = minPauseTimeNS;
         pauseUntilNS = 0;
-        asyncDurationNS = 0;
         if (SHOW_PAUSES != null && firstPauseNS < Long.MAX_VALUE)
             showPauses();
         firstPauseNS = Long.MAX_VALUE;
@@ -99,9 +91,10 @@ public class LongPauser implements Pauser, TimingPauser {
      */
     @Override
     public void asyncPause() {
-        asyncStartNS = nanoTime();
-        asyncDurationNS = pauseTimeNS;
-        pauseUntilNS = asyncStartNS + asyncDurationNS;
+        long until = nanoTime() + pauseTimeNS;
+        // 0 marks "not pausing" (initial state and after reset()); avoid storing 0 on wrap.
+        pauseUntilNS = pauseTimeNS <= 0 ? 0
+                : (until == 0 ? (pauseTimeNS == Long.MAX_VALUE ? -1 : 1) : until);
         increasePauseTimeNS();
     }
 
@@ -112,8 +105,7 @@ public class LongPauser implements Pauser, TimingPauser {
      */
     @Override
     public boolean asyncPausing() {
-        // Subtraction also measures a short interval across the signed nanoTime boundary.
-        return asyncDurationNS > 0 && Long.compareUnsigned(nanoTime() - asyncStartNS, asyncDurationNS) < 0;
+        return pauseUntilNS != 0 && pauseUntilNS - nanoTime() > 0;
     }
 
     // Control async deadlines independently of scheduler delays in LongPauserTest and LongAsyncIntervalTest.
