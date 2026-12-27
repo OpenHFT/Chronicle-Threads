@@ -99,4 +99,34 @@ class LongAsyncIntervalTest {
         maxPause.reset();
         assertFalse(maxPause.asyncPausing());
     }
+
+    @Test
+    void shortPauseWrappingOntoZeroEndsAtExactConfiguredDuration() {
+        ClockedPauser pauser = new ClockedPauser(8, 8);
+        pauser.now = -8L;
+        pauser.asyncPause();
+        assertTrue(pauser.asyncPausing(), "Must pause at t = -8");
+
+        pauser.now += 7L;
+        assertTrue(pauser.asyncPausing(), "Must still pause 1 ns before deadline");
+
+        pauser.now++;
+        assertFalse(pauser.asyncPausing(),
+                "8 ns asyncPause started at nanoTime=-8 must finish at nanoTime=0 (8 ns elapsed)");
+    }
+
+    @Test
+    void maxDurationPauseWrappingOntoZeroDoesNotExpireBeforeConfiguredDuration() {
+        ClockedPauser pauser = new ClockedPauser(Long.MAX_VALUE, Long.MAX_VALUE);
+        pauser.now = -Long.MAX_VALUE;
+        pauser.asyncPause();
+        assertTrue(pauser.asyncPausing(), "Must pause at start");
+
+        pauser.now += Long.MAX_VALUE - 1L;
+        assertTrue(pauser.asyncPausing(),
+                "Long.MAX_VALUE asyncPause started at -Long.MAX_VALUE must remain active 1 ns before deadline");
+
+        pauser.now++;
+        assertFalse(pauser.asyncPausing(), "Must expire at exact Long.MAX_VALUE elapsed");
+    }
 }

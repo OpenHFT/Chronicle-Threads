@@ -36,6 +36,7 @@ public class LongPauser implements Pauser, TimingPauser {
     private transient volatile Thread thread = null;
     private long yieldStart = 0;
     private long pauseUntilNS = 0;
+    private boolean asyncPausing = false;
 
     /**
      * Creates a pauser that progressively backs off from busy work to sleep.
@@ -65,6 +66,7 @@ public class LongPauser implements Pauser, TimingPauser {
         }
         pauseTimeNS = minPauseTimeNS;
         pauseUntilNS = 0;
+        asyncPausing = false;
         if (SHOW_PAUSES != null && firstPauseNS < Long.MAX_VALUE)
             showPauses();
         firstPauseNS = Long.MAX_VALUE;
@@ -91,10 +93,13 @@ public class LongPauser implements Pauser, TimingPauser {
      */
     @Override
     public void asyncPause() {
-        long until = nanoTime() + pauseTimeNS;
-        // 0 marks "not pausing" (initial state and after reset()); avoid storing 0 on wrap.
-        pauseUntilNS = pauseTimeNS <= 0 ? 0
-                : (until == 0 ? (pauseTimeNS == Long.MAX_VALUE ? -1 : 1) : until);
+        if (pauseTimeNS > 0) {
+            pauseUntilNS = nanoTime() + pauseTimeNS;
+            asyncPausing = true;
+        } else {
+            pauseUntilNS = 0;
+            asyncPausing = false;
+        }
         increasePauseTimeNS();
     }
 
@@ -105,7 +110,12 @@ public class LongPauser implements Pauser, TimingPauser {
      */
     @Override
     public boolean asyncPausing() {
-        return pauseUntilNS != 0 && pauseUntilNS - nanoTime() > 0;
+        if (!asyncPausing)
+            return false;
+        if (pauseUntilNS - nanoTime() > 0)
+            return true;
+        asyncPausing = false;
+        return false;
     }
 
     // Control async deadlines independently of scheduler delays in LongPauserTest and LongAsyncIntervalTest.
