@@ -21,6 +21,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -418,7 +419,7 @@ public class EventGroupTest extends ThreadsTestCommon {
                 try {
                     eventGroup.addHandler(handler);
                     fail("Should have failed " + handler);
-                } catch (IllegalStateException e) {
+                } catch (RejectedExecutionException e) {
                     // this is what we want
                 }
             }

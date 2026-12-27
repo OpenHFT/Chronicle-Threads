@@ -1,0 +1,19 @@
+= Event-loop startup at the deadline
+:sectnums:
+
+EventGroup rechecks the child and the group when a timed pause expires.
+If the child is alive, the wait succeeds. A stop or close cancels the wait.
+Only a group still starting with an inactive child reports a timeout.
+The timeout includes the diagnostic dump and retains the pause exception as its cause.
+
+A handler being installed can start its own group. In this case the caller
+must return from installation before the core can become ready, so startup
+skips both waits on that thread.
+
+If startup fails, EventGroup stops the children that have already started.
+The caller receives the original failure with any distinct stop failure
+attached as a suppressed exception. A child closed by concurrent group
+shutdown is an expected cancellation.
+
+EventGroupStartupDeadlineTest controls these boundaries without changing
+the production startup budget.

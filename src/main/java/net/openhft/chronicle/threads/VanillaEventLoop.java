@@ -60,7 +60,14 @@ public class VanillaEventLoop extends MediumEventLoop {
                             final boolean daemon,
                             final String binding,
                             final Set<HandlerPriority> priorities) {
-        super(parent, name, pauser, daemon, binding);
+        this(parent, name, pauser, timerIntervalMS, daemon, binding, priorities, new HandlerInbox());
+    }
+
+    // Package-private overload sharing the caller's HandlerInbox during lazy EventGroup creation.
+    @SuppressWarnings("java:S107")
+    VanillaEventLoop(@Nullable EventLoop parent, String name, Pauser pauser, long timerIntervalMS,
+                     boolean daemon, String binding, Set<HandlerPriority> priorities, HandlerInbox inbox) {
+        super(parent, name, pauser, daemon, binding, inbox);
         this.timerIntervalMS = timerIntervalMS;
         this.priorities = EnumSet.copyOf(priorities);
     }
@@ -88,7 +95,7 @@ public class VanillaEventLoop extends MediumEventLoop {
 
     @Override
     public void addHandler(@NotNull final EventHandler handler) {
-        throwExceptionIfClosed();
+        rejectIfStopped();
 
         final HandlerPriority priority = handler.priority();
         if (DEBUG_ADDING_HANDLERS)
@@ -155,6 +162,8 @@ public class VanillaEventLoop extends MediumEventLoop {
     @Override
     protected void addNewHandler(@NotNull final EventHandler handler) {
         final HandlerPriority t1 = handler.priority();
+        if (retireIfStopped(handler))
+            return;
         switch (t1.alias()) {
             case HIGH:
                 if (updateHighHandler(handler)) {
@@ -168,8 +177,11 @@ public class VanillaEventLoop extends MediumEventLoop {
                 if (!mediumHandlers.contains(handler)) {
                     clearUsedByThread(handler);
                     eventLoopQuietly(parent != null ? parent : this, handler);
-                    mediumHandlers.add(handler);
-                    mediumHandlers.sort(Comparator.comparing(EventHandler::priority).reversed());
+                    // Do not run priority callbacks under CopyOnWriteArrayList.sort's lock.
+                    int index = 0;
+                    while (index < mediumHandlers.size() && mediumHandlers.get(index).priority().compareTo(t1) >= 0)
+                        index++;
+                    mediumHandlers.add(index, handler);
                     updateMediumHandlersArray();
                 }
                 break;
@@ -216,20 +228,12 @@ public class VanillaEventLoop extends MediumEventLoop {
     }
 
     @Override
-    protected void performClose() {
-        try {
-            super.performClose();
-        } finally {
-            daemonHandlers.clear();
-            timerHandlers.clear();
-        }
-    }
-
-    @Override
     protected void closeAllHandlers() {
         closeAll(daemonHandlers);
         closeAll(timerHandlers);
         super.closeAllHandlers();
+        daemonHandlers.clear();
+        timerHandlers.clear();
     }
 
     @Override
