@@ -110,17 +110,23 @@ public class BlockingEventLoop extends AbstractLifecycleEventLoop implements Eve
         if (!isStarted())
             return;
         Runner runner = null;
+        boolean failed = true;
         try {
             runner = new Runner(handler, pauserSupplier.get());
             runners.add(runner);
             service.execute(runner);
+            failed = false;
         } catch (RuntimeException e) {
-            if (runner != null)
-                runners.remove(runner);
             if (!service.isShutdown()) {
-                handlers.remove(handler);
                 closeQuietly(handler);
                 Jvm.warn().on(getClass(), e);
+            }
+        } finally {
+            if (failed) {
+                if (runner != null)
+                    runners.remove(runner);
+                if (!service.isShutdown())
+                    handlers.remove(handler);
             }
         }
     }
