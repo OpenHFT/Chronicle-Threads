@@ -36,6 +36,7 @@ public class LongPauser implements Pauser, TimingPauser {
     private transient volatile Thread thread = null;
     private long yieldStart = 0;
     private long pauseUntilNS = 0;
+    private boolean asyncPausing = false;
 
     /**
      * Creates a pauser that progressively backs off from busy work to sleep.
@@ -65,6 +66,7 @@ public class LongPauser implements Pauser, TimingPauser {
         }
         pauseTimeNS = minPauseTimeNS;
         pauseUntilNS = 0;
+        asyncPausing = false;
         if (SHOW_PAUSES != null && firstPauseNS < Long.MAX_VALUE)
             showPauses();
         firstPauseNS = Long.MAX_VALUE;
@@ -91,7 +93,13 @@ public class LongPauser implements Pauser, TimingPauser {
      */
     @Override
     public void asyncPause() {
-        pauseUntilNS = System.nanoTime() + pauseTimeNS;
+        if (pauseTimeNS > 0) {
+            pauseUntilNS = nanoTime() + pauseTimeNS;
+            asyncPausing = true;
+        } else {
+            pauseUntilNS = 0;
+            asyncPausing = false;
+        }
         increasePauseTimeNS();
     }
 
@@ -102,7 +110,17 @@ public class LongPauser implements Pauser, TimingPauser {
      */
     @Override
     public boolean asyncPausing() {
-        return pauseUntilNS > System.nanoTime();
+        if (!asyncPausing)
+            return false;
+        if (pauseUntilNS - nanoTime() > 0)
+            return true;
+        asyncPausing = false;
+        return false;
+    }
+
+    // Control async deadlines independently of scheduler delays in LongPauserTest and LongAsyncIntervalTest.
+    long nanoTime() {
+        return System.nanoTime();
     }
 
     private void showPauses() {
@@ -159,7 +177,10 @@ public class LongPauser implements Pauser, TimingPauser {
     }
 
     private void increasePauseTimeNS() {
-        pauseTimeNS = Math.min(maxPauseTimeNS, pauseTimeNS + (pauseTimeNS >> 6) + 10_000);
+        long step = (pauseTimeNS >> 6) + 10_000;
+        long next = step > 0 && pauseTimeNS > Long.MAX_VALUE - step
+                ? Long.MAX_VALUE : pauseTimeNS + step;
+        pauseTimeNS = Math.min(maxPauseTimeNS, next);
     }
 
     private void recordYieldTime() {
