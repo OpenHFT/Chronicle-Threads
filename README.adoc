@@ -191,7 +191,7 @@ The following example shows how two `EventGroup` instances can be used to separa
 EventGroup tradingGroup = EventGroup.builder()
         .withName("trading-eg")
         .withPauserMode(PauserMode.BUSY)
-        .withBinding("2-3") // bind to isolated cores for low jitter
+        .withBinding("2") // use CPU 2 for the core event loop
         .build();
 
 tradingGroup.addHandler(new OrderBookHandler());
@@ -201,7 +201,7 @@ tradingGroup.addHandler(new RiskCheckHandler());
 EventGroup opsGroup = EventGroup.builder()
         .withName("ops-eg")
         .withPauserMode(PauserMode.BALANCED)
-        .withBinding("4-5") // less aggressive CPU usage
+        .withBinding("none") // let the scheduler place the core event loop
         .build();
 
 opsGroup.addHandler(new MetricsExportHandler());
