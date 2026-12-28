@@ -88,7 +88,9 @@ public class MilliPauser implements Pauser {
      */
     @Override
     public void asyncPause() {
-        pauseUntilMS = System.currentTimeMillis() + pauseTimeMS;
+        long now = System.currentTimeMillis();
+        long delay = Math.max(0, pauseTimeMS);
+        pauseUntilMS = now > Long.MAX_VALUE - delay ? Long.MAX_VALUE : now + delay;
     }
 
     /**
@@ -102,7 +104,7 @@ public class MilliPauser implements Pauser {
     }
 
     /**
-     * Pauses the current thread for a specified duration in milliseconds.
+     * Pauses once for the supplied timeout. The nanosecond park duration saturates at Long.MAX_VALUE.
      *
      * @param timeout  the maximum time to pause in the specified {@code timeUnit}
      * @param timeUnit the unit of time for {@code timeout}
@@ -123,12 +125,16 @@ public class MilliPauser implements Pauser {
         thread = Thread.currentThread();
         pausing.set(true);
         if (!thread.isInterrupted())
-            LockSupport.parkNanos(delayMS * 1_000_000L);
+            parkNanos(TimeUnit.MILLISECONDS.toNanos(delayMS));
         pausing.set(false);
         thread = null;
         long time = System.nanoTime() - start;
         timePaused += time;
         countPaused++;
+    }
+
+    void parkNanos(long nanos) {
+        LockSupport.parkNanos(nanos);
     }
 
     /**
