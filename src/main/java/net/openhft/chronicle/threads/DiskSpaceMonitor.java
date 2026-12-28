@@ -58,6 +58,7 @@ public enum DiskSpaceMonitor implements Runnable, Closeable {
     private static final long DEFAULT_PERIOD_SECONDS = 10L;
     public static final int TIME_TAKEN_WARN_THRESHOLD_US = Jvm.getInteger("chronicle.disk.monitor.warn.threshold.us", 250);
     private final NotifyDiskLow notifyDiskLow;
+    private final DiskSpaceHealthRegistry writerHealth = new DiskSpaceHealthRegistry();
     final Map<String, FileStore> fileStoreCacheMap = new ConcurrentHashMap<>();
     final Map<FileStore, DiskAttributes> diskAttributesMap = new ConcurrentHashMap<>();
     final ScheduledExecutorService executor;
@@ -153,6 +154,15 @@ public enum DiskSpaceMonitor implements Runnable, Closeable {
         }
     }
 
+    /**
+     * Register an existing path when the writer opens. Registration resolves its filesystem.
+     * The first sample runs asynchronously. Admission can begin after a fresh reading arrives.
+     * Close the handle when the writer closes. The warning threshold is in usable bytes.
+     */
+    public DiskSpaceHealth registerWriter(Path path, long warningBytes, DiskSpaceHealth.Growth growth) {
+        return writerHealth.register(path.toAbsolutePath(), warningBytes, growth, DISABLED);
+    }
+
     public int getThresholdPercentage() {
         return thresholdPercentage;
     }
@@ -169,6 +179,7 @@ public enum DiskSpaceMonitor implements Runnable, Closeable {
 
     @Override
     public void close() {
+        writerHealth.close();
         if (executor != null)
             Threads.shutdown(executor);
     }
