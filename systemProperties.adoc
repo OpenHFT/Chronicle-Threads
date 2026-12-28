@@ -19,6 +19,8 @@ A property is considered enabled if it is present (for example `-Dflag`) or set 
 | Property Key | Default | Description | Java Variable Name (Type)
 | chronicle.disk.monitor.disable | `false` | Disable the background disk space monitor (see decision link:src/main/docs/decision-log.adoc#THR-OPS-003[THR-OPS-003]) | _DISABLED_ (boolean)
 | chronicle.disk.monitor.threshold.percent | 5% | Issue warnings when free space drops below this percentage (see decision link:src/main/docs/decision-log.adoc#THR-OPS-003[THR-OPS-003]) | _thresholdPercentage_ (int)
+| chronicle.disk.monitor.period | 10 | Interval in seconds between disk space checks, also used as the initial delay. Non-numeric, zero, and negative values emit a warning and use the default | _period_ (long)
+| chronicle.disk.monitor.warn.threshold.us | 250 | Log a performance message if `pollDiskSpace` takes longer than this many microseconds | _TIME_TAKEN_WARN_THRESHOLD_US_ (int)
 | disk.monitor.deleted.warning | `false` | Warn if disk space cannot be determined | _WARN_DELETED_ (boolean)
 |===
 
