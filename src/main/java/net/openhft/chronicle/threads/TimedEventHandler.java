@@ -14,9 +14,10 @@ import java.util.concurrent.TimeUnit;
  * Base {@link EventHandler} that schedules itself using
  * the return value of {@link #timedAction()}.
  * <p>
- * The first invocation calls {@link #timedAction()} immediately. Its return
- * value determines the delay until the next callback. A negative delay signals
- * that the handler did work and asks the loop to poll again.
+ * The first poll invokes {@link #timedAction()}. A positive delay rearms the
+ * timer. Zero and negative delays leave it ready for the next poll, but only
+ * a negative delay reports work. {@link VanillaEventLoop} polls timers at its
+ * own cadence. Throw {@link InvalidEventHandlerException} to deregister.
  *
  * <pre>
  * class HeartbeatHandler extends TimedEventHandler {
@@ -29,9 +30,10 @@ import java.util.concurrent.TimeUnit;
  * </pre>
  */
 public abstract class TimedEventHandler implements EventHandler {
-    /** next scheduled run time in {@link System#nanoTime()} units. */
+    private enum State { READY, WAITING }
+
+    private State state = State.READY;
     private long nextRunNS;
-    private boolean scheduled;
 
     /**
      * Executes the handler when the scheduled time has arrived.
@@ -47,13 +49,18 @@ public abstract class TimedEventHandler implements EventHandler {
     @Override
     public boolean action() throws InvalidEventHandlerException {
         long now = nanoTime();
-        if (!scheduled || now - nextRunNS >= 0) {
-            long delayUS = timedAction();
-            if (delayUS < 0)
-                return true;
-            scheduled = true;
-            nextRunNS = now + TimeUnit.MICROSECONDS.toNanos(delayUS);
+        if (state == State.WAITING && now - nextRunNS < 0)
+            return false;
+        return rearm(now, timedAction());
+    }
+
+    private boolean rearm(long startNS, long delayUS) {
+        if (delayUS <= 0) {
+            state = State.READY;
+            return delayUS < 0;
         }
+        nextRunNS = startNS + TimeUnit.MICROSECONDS.toNanos(delayUS);
+        state = State.WAITING;
         return false;
     }
 
@@ -64,8 +71,8 @@ public abstract class TimedEventHandler implements EventHandler {
     /**
      * Performs the timed work and specifies the delay until the next call.
      *
-     * @return delay in microseconds. A negative value requests immediate polling.
-     *         A delay too large to convert saturates at {@link Long#MAX_VALUE} nanoseconds.
+     * @return delay in microseconds from the start of this poll, or a negative
+     *         value to report work and remain eligible on the next poll
      */
     protected abstract long timedAction() throws InvalidEventHandlerException;
 
