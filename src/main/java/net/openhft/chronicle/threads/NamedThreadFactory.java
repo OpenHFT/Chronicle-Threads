@@ -32,6 +32,7 @@ public class NamedThreadFactory extends ThreadGroup implements ThreadFactory {
     private final StackTrace createdHere;
     private final boolean inEventLoop;
     private final Set<Thread> createdThreads = Collections.synchronizedSet(Collections.newSetFromMap(new WeakHashMap<>()));
+    private long createdCount; // guarded by createdThreads
 
     public NamedThreadFactory(String name) {
         this(name, null, null);
@@ -86,7 +87,10 @@ public class NamedThreadFactory extends ThreadGroup implements ThreadFactory {
             t.setDaemon(daemonShadow);
         if (priority != null)
             t.setPriority(priority);
-        createdThreads.add(t);
+        synchronized (createdThreads) {
+            createdThreads.add(t);
+            createdCount++;
+        }
         return t;
     }
 
@@ -97,17 +101,35 @@ public class NamedThreadFactory extends ThreadGroup implements ThreadFactory {
      * @param consumer action to invoke for each live thread
      */
     void forEachLiveThread(@NotNull Consumer<Thread> consumer) {
-        List<Thread> snapshot;
-        synchronized (createdThreads) {
-            snapshot = new ArrayList<>(createdThreads.size());
-            for (Thread t : createdThreads) {
-                if (t != null && t.getState() != Thread.State.TERMINATED)
-                    snapshot.add(t);
-            }
-        }
+        List<Thread> snapshot = new ArrayList<>();
+        addLiveThreadsTo(snapshot);
         for (Thread t : snapshot) {
             if (t.getState() != Thread.State.TERMINATED)
                 consumer.accept(t);
+        }
+    }
+
+    /**
+     * Adds every live thread created by this factory to the list.
+     *
+     * @return the {@link #createdCount()} that the threads were taken at
+     */
+    long addLiveThreadsTo(@NotNull List<Thread> threads) {
+        synchronized (createdThreads) {
+            for (Thread t : createdThreads) {
+                if (t != null && t.getState() != Thread.State.TERMINATED)
+                    threads.add(t);
+            }
+            return createdCount;
+        }
+    }
+
+    /**
+     * @return how many threads this factory has created, including those that have ended
+     */
+    long createdCount() {
+        synchronized (createdThreads) {
+            return createdCount;
         }
     }
 
