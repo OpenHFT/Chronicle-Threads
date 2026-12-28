@@ -329,7 +329,7 @@ public class MediumEventLoop extends AbstractLifecycleEventLoop implements CoreE
                             ? runAllMediumHandler()
                             : runAllHandlers();
 
-            if (lastTimerNS + timerIntervalMS() * 1_000_000 < loopStartNS) {
+            if (loopStartNS - lastTimerNS > TimeUnit.MILLISECONDS.toNanos(timerIntervalMS())) {
                 lastTimerNS = loopStartNS;
                 runTimerHandlers();
             }
