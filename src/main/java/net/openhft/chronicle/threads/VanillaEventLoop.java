@@ -69,7 +69,9 @@ public class VanillaEventLoop extends MediumEventLoop {
                      boolean daemon, String binding, Set<HandlerPriority> priorities, HandlerInbox inbox) {
         super(parent, name, pauser, daemon, binding, inbox);
         this.timerIntervalMS = timerIntervalMS;
-        this.priorities = EnumSet.copyOf(priorities);
+        this.priorities = priorities.isEmpty()
+                ? EnumSet.noneOf(HandlerPriority.class)
+                : EnumSet.copyOf(priorities);
     }
 
     private static void clearUsedByThread(@NotNull EventHandler handler) {
