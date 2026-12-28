@@ -66,7 +66,7 @@ Applications can deploy multiple `EventGroup` instances in the same JVM to isola
 Handlers are added at runtime via `EventGroup.addHandler()` (THR-FN-004).
 The loop invokes each handler serially, ensuring stateful logic can remain lock-free (THR-FN-006).
 The handler signals its progress via the boolean return value of `action()` (THR-FN-007).
-Self-removal uses `InvalidEventHandlerException` (THR-FN-008); the loop removes the handler, logs through the standard `Jvm` channel, and continues running (THR-NF-O-009).
+Handlers request removal with `InvalidEventHandlerException` (THR-FN-008). The thread-safety guide describes how each loop handles other exceptions (THR-NF-O-009).
 
 Handlers should bound their execution time so that monitor loops can flag outliers reliably (THR-NF-O-018).
 Long-running work belongs on the `BLOCKING` priority where independent threads handle it.
