@@ -90,8 +90,12 @@ class DiskSpaceMonitorPeriodTest {
         cmd.add("-cp");
         cmd.add(System.getProperty("java.class.path"));
         cmd.add(Child.class.getName());
+        File childDir = new File(workDir, "child");
+        assertTrue(childDir.isDirectory() || childDir.mkdirs(), "Failed to create empty child directory");
         File log = new File(workDir, "child.log");
-        Process process = new ProcessBuilder(cmd).directory(workDir).redirectErrorStream(true).redirectOutput(log).start();
+        // Run inside a nested empty directory so Jvm.findAndLoadSystemProperties() cannot find
+        // Chronicle-Threads/system.properties via "../system.properties" when java.io.tmpdir is the repo root.
+        Process process = new ProcessBuilder(cmd).directory(childDir).redirectErrorStream(true).redirectOutput(log).start();
         try {
             assertTrue(process.waitFor(60, TimeUnit.SECONDS), "Disk monitor child exceeded 60 seconds");
             String output = new String(Files.readAllBytes(log.toPath()), StandardCharsets.UTF_8);
