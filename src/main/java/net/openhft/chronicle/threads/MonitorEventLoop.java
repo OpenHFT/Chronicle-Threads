@@ -36,6 +36,9 @@ public class MonitorEventLoop extends AbstractLifecycleEventLoop implements Runn
 
     private final transient ExecutorService service;
     private final transient EventLoop parent;
+    // Runtime state excluded from Chronicle Wire marshalling.
+    @SuppressWarnings("java:S2065")
+    private final transient HandlerInbox inbox = new HandlerInbox();
     private final List<EventHandler> handlers = new CopyOnWriteArrayList<>();
     private final Pauser pauser;
     private transient volatile Thread thread = null;
@@ -54,7 +57,12 @@ public class MonitorEventLoop extends AbstractLifecycleEventLoop implements Runn
 
     @Override
     protected void performStart() {
-        service.execute(this);
+        try {
+            service.execute(this);
+        } catch (java.util.concurrent.RejectedExecutionException e) {
+            if (!isStopped())
+                throw e;
+        }
     }
 
     @Override
@@ -73,8 +81,11 @@ public class MonitorEventLoop extends AbstractLifecycleEventLoop implements Runn
     }
 
     private void performStop() {
-        unpause();
-        Threads.shutdownDaemon(service);
+        inbox.seal();
+        if (thread == Thread.currentThread())
+            service.shutdownNow();
+        else
+            Threads.shutdownDaemon(service);
     }
 
     @Override
@@ -90,22 +101,27 @@ public class MonitorEventLoop extends AbstractLifecycleEventLoop implements Runn
      * loop's thread. Adding the same handler twice is ignored.
      */
     @Override
-    public synchronized void addHandler(@NotNull final EventHandler handler) {
-        throwExceptionIfClosed();
+    public void addHandler(@NotNull final EventHandler handler) {
+        rejectIfStopped();
 
         if (EventLoop.DEBUG_ADDING_HANDLERS)
             Jvm.debug().on(getClass(), "Adding " + handler.priority() + " " + handler + " to " + this.name);
-        if (isClosed())
-            throw new IllegalStateException("Event Group has been closed");
+        inbox.offer(this, handler);
+        inbox.signal(() -> inbox.drain(this::register));
+    }
+
+    private void register(EventHandler handler) {
+        for (EventHandler current : handlers)
+            if (current.equals(handler))
+                return;
         eventLoopQuietly(parent, handler);
-        if (!handlers.contains(handler))
-            handlers.add(new IdempotentLoopStartedEventHandler(handler));
+        handlers.add(new IdempotentLoopStartedEventHandler(handler));
     }
 
     @Override
     public void run() {
-        throwExceptionIfClosed();
-
+        if (!inbox.enter())
+            return;
         try {
             thread = Thread.currentThread();
             // don't do any monitoring for the first MONITOR_INITIAL_DELAY_MS ms
@@ -123,10 +139,10 @@ public class MonitorEventLoop extends AbstractLifecycleEventLoop implements Runn
         } catch (Throwable e) {
             Jvm.warn().on(getClass(), e);
         } finally {
-            synchronized (this) {
-                handlers.forEach(Threads::loopFinishedQuietly);
-            }
+            inbox.seal();
+            handlers.forEach(Threads::loopFinishedQuietly);
             thread = null;
+            inbox.exit();
         }
     }
 
@@ -150,7 +166,7 @@ public class MonitorEventLoop extends AbstractLifecycleEventLoop implements Runn
         return busy;
     }
 
-    private synchronized void removeHandler(int handlerIndex) {
+    private void removeHandler(int handlerIndex) {
         try {
             EventHandler removedHandler = handlers.remove(handlerIndex);
             loopFinishedQuietly(removedHandler);
@@ -168,7 +184,11 @@ public class MonitorEventLoop extends AbstractLifecycleEventLoop implements Runn
     protected void performClose() {
         super.performClose();
 
-        net.openhft.chronicle.core.io.Closeable.closeQuietly(handlers);
+        inbox.closeWhenIdle(() -> {
+            inbox.closePending();
+            Closeable.closeQuietly(handlers);
+            handlers.clear();
+        });
     }
 
     @Override
@@ -213,7 +233,8 @@ public class MonitorEventLoop extends AbstractLifecycleEventLoop implements Runn
 
         @Override
         public void loopFinished() {
-            eventHandler.loopFinished();
+            if (loopStarted)
+                eventHandler.loopFinished();
         }
 
         @Override
