@@ -9,8 +9,14 @@ import net.openhft.chronicle.core.threads.CleaningThread;
 import net.openhft.chronicle.core.threads.ThreadDump;
 import org.jetbrains.annotations.NotNull;
 
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import java.util.Set;
+import java.util.WeakHashMap;
 import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Consumer;
 
 /**
  * Creates named threads within a dedicated group.  The first thread is named
@@ -25,6 +31,7 @@ public class NamedThreadFactory extends ThreadGroup implements ThreadFactory {
     private final Integer priority;
     private final StackTrace createdHere;
     private final boolean inEventLoop;
+    private final Set<Thread> createdThreads = Collections.synchronizedSet(Collections.newSetFromMap(new WeakHashMap<>()));
 
     public NamedThreadFactory(String name) {
         this(name, null, null);
@@ -72,7 +79,29 @@ public class NamedThreadFactory extends ThreadGroup implements ThreadFactory {
             t.setDaemon(daemonShadow);
         if (priority != null)
             t.setPriority(priority);
+        createdThreads.add(t);
         return t;
+    }
+
+    /**
+     * Visits every live (non-{@link Thread.State#TERMINATED}) thread created by this factory
+     * without requiring reflective access to {@code java.util.concurrent} internals.
+     *
+     * @param consumer action to invoke for each live thread
+     */
+    void forEachLiveThread(@NotNull Consumer<Thread> consumer) {
+        List<Thread> snapshot;
+        synchronized (createdThreads) {
+            snapshot = new ArrayList<>(createdThreads.size());
+            for (Thread t : createdThreads) {
+                if (t != null && t.getState() != Thread.State.TERMINATED)
+                    snapshot.add(t);
+            }
+        }
+        for (Thread t : snapshot) {
+            if (t.getState() != Thread.State.TERMINATED)
+                consumer.accept(t);
+        }
     }
 
     /**
