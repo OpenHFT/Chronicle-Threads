@@ -24,6 +24,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 @SuppressWarnings("deprecation")
 class YieldAtZeroAndStartupFitnessTest {
@@ -102,7 +103,8 @@ class YieldAtZeroAndStartupFitnessTest {
                     if (loopTid.get() == 0 && workerFailure.get() == null) {
                         try {
                             loopSetup.run();
-                            boundCpu.set(Affinity.getCpu());
+                            if (pinCpu >= 0)
+                                boundCpu.set(Affinity.getCpu());
                             loopTid.set(Thread.currentThread().getId());
                         } catch (Throwable t) {
                             workerFailure.compareAndSet(null, t);
@@ -195,7 +197,8 @@ class YieldAtZeroAndStartupFitnessTest {
                     assertFalse(h.isAlive(), "Contender thread leaked alive: " + h.getName());
                 }
                 assertTrue(loop.isStopped(), "VanillaEventLoop must be stopped in finally");
-                Affinity.setAffinity(saved);
+                if (!saved.isEmpty())
+                    Affinity.setAffinity(saved);
             }
         }
         System.out.printf("FACT2x2 [%-22s] pauser=%-14s timer=%dms cpu=%d runs=%d: loopCpu=%5.1f%% hogsCpu=%5.1f%% avgPolls=%,9d avgWork=%,7d avgTimers=%,9d fullSamples=%,9d p50=%,9.0fns p99=%,9.0fns max=%,9.0fns%n",
@@ -212,7 +215,7 @@ class YieldAtZeroAndStartupFitnessTest {
     void factorial2x2PauserAndTimerComparisonAcrossDedicatedAndOversubscribedCpus() throws Exception {
         BitSet allowed = Affinity.getAffinity();
         int pinCpu = allowed.nextSetBit(0);
-        assertTrue(pinCpu >= 0);
+        assumeTrue(pinCpu >= 0, "The CPU comparison requires an available affinity mask");
         for (boolean yieldingPauser : new boolean[]{false, true}) {
             for (long timerMs : new long[]{0L, 1L}) {
                 runCell("dedicated-0-hogs", yieldingPauser, timerMs, 0, false, pinCpu, 3);
@@ -234,16 +237,21 @@ class YieldAtZeroAndStartupFitnessTest {
     void failingContenderOrLoopSetupPropagatesPromptlyAndCleansUpAllThreads() {
         BitSet saved = Affinity.getAffinity();
         int pinCpu = saved.nextSetBit(0);
-        assertTrue(pinCpu >= 0);
-        BitSet single = new BitSet();
-        single.set(pinCpu);
+        // Failure propagation and shutdown also apply when the OS cannot pin threads.
+        Runnable pinIfSupported = () -> {
+            if (pinCpu >= 0) {
+                BitSet single = new BitSet();
+                single.set(pinCpu);
+                Affinity.setAffinity(single);
+            }
+        };
 
         // 1. Contender setup failure
         long t0 = System.nanoTime();
         IllegalStateException contenderEx = assertThrows(IllegalStateException.class, () ->
                 runCellWithHooks("fail-contender", false, 1L, 2, false, pinCpu, 1,
                         () -> { throw new IllegalArgumentException("injected-contender-setup-boom"); },
-                        () -> Affinity.setAffinity(single)));
+                        pinIfSupported));
         assertTrue(TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - t0) < 2_000L,
                 "Contender setup failure must fail fast rather than timing out");
         assertNotNull(contenderEx.getCause());
@@ -254,7 +262,7 @@ class YieldAtZeroAndStartupFitnessTest {
         long t1 = System.nanoTime();
         IllegalStateException loopEx = assertThrows(IllegalStateException.class, () ->
                 runCellWithHooks("fail-loop", true, 1L, 2, true, pinCpu, 1,
-                        () -> Affinity.setAffinity(single),
+                        pinIfSupported,
                         () -> { throw new IllegalArgumentException("injected-loop-setup-boom"); }));
         assertTrue(TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - t1) < 2_000L,
                 "Loop setup failure must fail fast rather than spinning indefinitely");
