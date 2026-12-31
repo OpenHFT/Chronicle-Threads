@@ -39,7 +39,7 @@ A property is considered enabled if it is present (for example `-Dflag`) or set 
 [cols="2a,1,3a,2a",options="header"]
 |===
 | Property Key | Default | Description | Java Variable Name (Type)
-| pauser.minProcessors | 4 | Minimum number of processors required before busy pausing is used | _MIN_PROCESSORS_ (int)
+| pauser.minProcessors | 4 | Processors needed for `balanced`. `busy`, `timedBusy` and `yielding` need twice as many. With fewer, a pauser that sleeps is used instead (see link:README.adoc#too-few-processors[Too few processors]) | _MIN_PROCESSORS_ (int)
 |===
 
 === Monitoring

@@ -258,7 +258,8 @@ public class LongPauser implements Pauser, TimingPauser {
 
     static class ToStringHelper {
         static final LongPauser sleepySample = (LongPauser) Pauser.sleepy();
-        static final LongPauser balancedSample = (LongPauser) Pauser.balanced();
+        // not Pauser.balanced() as that returns a sleepy pauser when there are too few processors
+        static final LongPauser balancedSample = new LongPauser(Pauser.MIN_BUSY, 800, 200, 20_000, TimeUnit.MICROSECONDS);
         static final LongPauser millisSample = (LongPauser) Pauser.millis(1, 1);
     }
 }

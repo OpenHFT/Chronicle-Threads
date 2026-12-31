@@ -286,6 +286,24 @@ The graph below illustrates how each different type of `PauserMode` backs off ov
 .Pauser Mode Performance
 image::docs/images/pauserModes.png[700,600]
 
+[[too-few-processors]]
+==== Too few processors
+
+When the JVM has too few processors, for example in a container with a CPU limit, a different pauser is used from the one requested.
+
+.Pauser used with the default `pauser.minProcessors=4`
+[cols="2,1,1,1"]
+|===
+| *Requested* | *8 or more processors* | *4 to 7 processors* | *Fewer than 4 processors*
+| `busy`, `timedBusy`, `yielding` | as requested | `balanced` | `sleepy`
+| `balanced` | as requested | as requested | `sleepy`
+|===
+
+Both `balanced` and `sleepy` sleep for up to 20 ms when idle, so an event that arrives after a quiet period can wait that long.
+The first time each kind of pauser is replaced, a message is logged at `PERF` level, which is `INFO` in SLF4J.
+It gives the value of `-Dpauser.minProcessors` that keeps the requested pauser, or that keeps `balanced` when there is only one processor.
+Set it only if there are enough processors for every busy thread.
+
 == Performance Monitoring
 
 Event Loop Monitoring (AKA Loop Block Monitoring) is a very useful feature.
