@@ -7,6 +7,8 @@ import net.openhft.chronicle.core.Jvm;
 import net.openhft.chronicle.core.OS;
 import org.jetbrains.annotations.NotNull;
 
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 
@@ -33,17 +35,21 @@ import java.util.concurrent.TimeoutException;
  *
  * <p>The factory methods will fall back to {@link #sleepy()} or
  * {@link #balanced()} when the host machine lacks sufficient processors. The
- * chosen mode affects CPU usage and latency. See {@link SleepyWarning} for the
- * detection logic.</p>
+ * chosen mode affects CPU usage and latency. {@link SleepyWarning} logs the
+ * first time each kind of pauser is replaced.</p>
  *
  * <p>Configurations may be serialised via {@link PauserMode}.</p>
  */
 public interface Pauser {
 
+    /**
+     * Processors needed for {@link #balanced()}, set with {@code -Dpauser.minProcessors}.
+     * Twice as many are needed for {@link #busy()}, {@link #timedBusy()} and {@link #yielding()}.
+     */
     int MIN_PROCESSORS = Jvm.getInteger("pauser.minProcessors", 4);
 
-    boolean BALANCED = getBalanced(); // calculated once
-    boolean SLEEPY = getSleepy();  // calculated once
+    boolean BALANCED = SleepyWarning.PROCESSORS < MIN_PROCESSORS * 2; // calculated once
+    boolean SLEEPY = SleepyWarning.PROCESSORS < MIN_PROCESSORS;  // calculated once
     int MIN_BUSY = Integer.getInteger("balances.minBusy", OS.isWindows() ? 100_000 : 10_000);
 
     static boolean getBalanced() {
@@ -67,7 +73,7 @@ public interface Pauser {
      * @return a pauser tuned for low latency or a fall-back if resources are limited
      */
     static Pauser yielding(int minBusy) {
-        SleepyWarning.warnSleepy();
+        SleepyWarning.logIfReplaced("Pauser.yielding()", BALANCED, 2);
         return SLEEPY ? sleepy()
                 : BALANCED ? balanced()
                 : new YieldingPauser(minBusy);
@@ -100,12 +106,14 @@ public interface Pauser {
     /**
      * As {@link #balanced()} but the back-off sleeps will not exceed the given
      * limit. Use this when a service must not sleep for too long whilst still
-     * avoiding excessive CPU use.
+     * avoiding excessive CPU use. With fewer than {@link #MIN_PROCESSORS} processors
+     * {@link #sleepy()} is returned and the limit does not apply.
      *
      * @param millis maximum back-off period in milliseconds
      * @return a pauser with bounded sleep duration
      */
     static TimingPauser balancedUpToMillis(int millis) {
+        SleepyWarning.logIfReplaced(millis == 20 ? "Pauser.balanced()" : "Pauser.balancedUpToMillis()", SLEEPY, 1);
         return SLEEPY ? sleepy()
                 : new LongPauser(MIN_BUSY, 800, 200, millis * 1000L, TimeUnit.MICROSECONDS);
     }
@@ -155,7 +163,7 @@ public interface Pauser {
      */
     @NotNull
     static Pauser busy() {
-        SleepyWarning.warnSleepy();
+        SleepyWarning.logIfReplaced("Pauser.busy()", BALANCED, 2);
         return SLEEPY ? sleepy()
                 : BALANCED ? balanced()
                 : BusyPauser.INSTANCE;
@@ -171,6 +179,7 @@ public interface Pauser {
      */
     @NotNull
     static TimingPauser timedBusy() {
+        SleepyWarning.logIfReplaced("Pauser.timedBusy()", BALANCED, 2);
         return SLEEPY ? sleepy()
                 : BALANCED ? balanced()
                 : new BusyTimedPauser();
@@ -249,25 +258,32 @@ public interface Pauser {
     }
 
     /**
-     * Emits a single warning when the pauser factory selects {@link #sleepy()}
-     * or {@link #balanced()} due to limited CPU resources.
+     * Logs once for each kind of pauser that is replaced by {@link #sleepy()} or
+     * {@link #balanced()} due to limited CPU resources.
      */
     enum SleepyWarning {
         ; // none
 
-        static {
-            if (SLEEPY) {
-                int procs = Runtime.getRuntime().availableProcessors();
-                Jvm.perf().on(Pauser.class, "Using Pauser.sleepy() as not enough processors, have " + procs + ", needs " + MIN_PROCESSORS + "+");
-            } else if (BALANCED) {
-                int procs = Runtime.getRuntime().availableProcessors();
-                Jvm.perf().on(Pauser.class, "Using Pauser.balanced() as not enough processors, have " + procs + ", needs " + MIN_PROCESSORS * 2 + "+");
-            }
-        }
+        // read once, when Pauser is first used, as a thread that is later bound to a CPU can see fewer processors
+        private static final int PROCESSORS = Runtime.getRuntime().availableProcessors();
+        private static final Set<String> LOGGED = ConcurrentHashMap.newKeySet();
 
-        @SuppressWarnings("EmptyMethod")
-        static void warnSleepy() {
-            // Do nothing here as run-once code is in the static block above.
+        /**
+         * @param multiple how many times {@link #MIN_PROCESSORS} the requested pauser needs
+         */
+        static void logIfReplaced(String requested, boolean replaced, int multiple) {
+            if (!replaced || !LOGGED.add(requested))
+                return;
+            final int minProcessors = PROCESSORS / multiple;
+            String advice = "";
+            if (minProcessors > 0)
+                advice = ". To use " + requested + " set -Dpauser.minProcessors=" + minProcessors;
+            else if (SLEEPY) // no positive minimum gives a busy pauser on one processor
+                advice = ". To use Pauser.balanced() set -Dpauser.minProcessors=1";
+            Jvm.perf().on(Pauser.class, "Using " + (SLEEPY ? "Pauser.sleepy()" : "Pauser.balanced()") +
+                    " as not enough processors for " + requested +
+                    ", have " + PROCESSORS + ", needs " + MIN_PROCESSORS * multiple +
+                    "+. It sleeps for up to 20 ms when idle" + advice);
         }
     }
 }
